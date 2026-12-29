@@ -240,6 +240,7 @@ pub fn start(post: Post<Option<Track>>, post_players: Post<Vec<Player>>) -> Send
         }));
         let mut watch: Option<Watch> = None;
         let mut picked: Option<String> = None;
+        let mut last_app: Option<String> = None;
         let mut song = (String::new(), String::new(), None);
         let mut last: Option<Track> = None;
         let mut cmd = Cmd::Sessions;
@@ -272,14 +273,32 @@ pub fn start(post: Post<Option<Track>>, post_players: Post<Vec<Player>>) -> Send
                 }
             }
             let name = |s: &Session| s.SourceAppUserModelId().map(|h| h.to_string()).unwrap_or_default();
+            let is_playing = |s: &Session| {
+                s.GetPlaybackInfo()
+                    .and_then(|i| i.PlaybackStatus())
+                    .is_ok_and(|p| p == GlobalSystemMediaTransportControlsSessionPlaybackStatus::Playing)
+            };
             if cmd == Cmd::Other && all.len() > 1 {
                 let at = watch.as_ref().and_then(|w| all.iter().position(|s| name(s) == name(&w.session))).unwrap_or(0);
                 picked = Some(name(&all[(at + 1) % all.len()]));
             }
-            if matches!(cmd, Cmd::Sessions | Cmd::Other) || watch.is_none() {
-                let chosen = picked.as_ref().and_then(|p| all.iter().find(|s| name(s) == *p).cloned()).or_else(|| m.GetCurrentSession().ok());
+            if matches!(cmd, Cmd::Sessions | Cmd::Other | Cmd::Players) || watch.is_none() {
+                let current = m.GetCurrentSession().ok();
+                let chosen = picked
+                    .as_ref()
+                    .and_then(|p| all.iter().find(|s| name(s) == *p).cloned())
+                    .or_else(|| current.as_ref().filter(|s| is_playing(s)).cloned())
+                    .or_else(|| all.iter().find(|s| is_playing(s)).cloned())
+                    .or_else(|| last_app.as_ref().and_then(|a| all.iter().find(|s| name(s) == *a).cloned()))
+                    .or(current)
+                    .or_else(|| all.first().cloned());
                 let same = matches!((&watch, &chosen), (Some(w), Some(c)) if w.session == *c);
                 if !same {
+                    let next_app = chosen.as_ref().map(&name);
+                    if next_app != last_app {
+                        song = Default::default();
+                    }
+                    last_app = next_app;
                     watch = chosen.and_then(|c| Watch::new(c, &own).ok());
                     cmd = Cmd::Song;
                 }
@@ -298,14 +317,17 @@ pub fn start(post: Post<Option<Track>>, post_players: Post<Vec<Player>>) -> Send
                         let title = p.Title().map(|t| t.to_string()).unwrap_or_default();
                         let artist = p.Artist().map(|t| t.to_string()).unwrap_or_default();
                         let new = p.Thumbnail().ok().and_then(|t| cover(&t));
-                        // Keep the same picture object when nothing changed, so nothing is redrawn.
-                        let keep = song.0 == title && song.1 == artist && song.2.as_deref() == new.as_ref();
-                        if !keep {
-                            song = (title, artist, new.map(Arc::new));
+                        // Keep the last song metadata if a paused player momentarily reports an empty title.
+                        if !title.is_empty() {
+                            let keep = song.0 == title && song.1 == artist && song.2.as_deref() == new.as_ref();
+                            if !keep {
+                                song = (title, artist, new.map(Arc::new));
+                            }
                         }
                     }
                 }
             } else {
+                last_app = None;
                 song = Default::default();
             }
             let now = watch.as_ref().and_then(|w| read(&w.session, &song, all.len()).ok()).filter(|t| !t.title.is_empty());

@@ -606,14 +606,14 @@ impl State {
             Pill::Code
         } else if self.timer.is_some() {
             Pill::Timer
-        } else if self.track.as_ref().is_some_and(|t| t.playing) {
+        } else if self.busy_agents().iter().any(|a| a.phase.waits()) {
+            Pill::Agents
+        } else if self.track.is_some() {
             Pill::Media
         } else if let Some((start, title)) = self.next_event() {
             Pill::Next(start, title.into())
         } else if !self.busy_agents().is_empty() {
             Pill::Agents
-        } else if self.track.is_some() {
-            Pill::Media
         } else {
             Pill::Idle
         }
@@ -716,5 +716,38 @@ mod tests {
         st.now = d.at(23 * 60 + 30);
         st.own = vec![own("Birthday", d.add(1).at(0))];
         assert_eq!(st.next_event(), None);
+    }
+    #[test]
+    fn paused_media_stays_in_pill_until_player_closes() {
+        let mut cfg = Config::default();
+        cfg.alerts.agents = Agents::All;
+        let mut st = State::new(cfg, os::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: "en", accent: None });
+        st.track = Some(os::media::Track {
+            app: "Spotify.exe".into(),
+            title: "Song".into(),
+            artist: "Artist".into(),
+            cover: None,
+            playing: false,
+            position: 10.0,
+            duration: 180.0,
+            at: Instant::now(),
+            can_next: true,
+            can_prev: true,
+            can_seek: true,
+            sources: 1,
+        });
+        st.agents = Some(vec![Agent {
+            id: "agy:1".into(),
+            title: "Antigravity".into(),
+            project: "smooth".into(),
+            run: "1".into(),
+            phase: Phase::Working,
+        }]);
+        assert_eq!(st.pill(), Pill::Media);
+        st.agents.as_mut().unwrap()[0].phase = Phase::Question;
+        assert_eq!(st.pill(), Pill::Agents);
+        st.agents = None;
+        st.track = None;
+        assert_eq!(st.pill(), Pill::Idle);
     }
 }
