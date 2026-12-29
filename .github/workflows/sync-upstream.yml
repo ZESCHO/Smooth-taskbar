@@ -1,0 +1,168 @@
+name: sync-upstream
+on:
+  schedule:
+    - cron: "0 */12 * * *"
+  workflow_dispatch:
+
+concurrency:
+  group: sync-upstream
+  cancel-in-progress: false
+
+permissions: {}
+
+jobs:
+  prepare:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      issues: write
+    outputs:
+      status: ${{ steps.sync.outputs.status }}
+      tag: ${{ steps.sync.outputs.tag }}
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          ref: main
+      - id: sync
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          git remote add upstream https://github.com/fursonek/smooth.git
+          git fetch upstream --tags
+
+          LATEST="$(git ls-remote --tags --refs upstream 'refs/tags/v*' \
+            | awk -F/ '{print $NF}' \
+            | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' \
+            | sort -V \
+            | tail -n 1)"
+
+          if [ -z "$LATEST" ]; then
+            echo "No upstream release tags found."
+            echo "status=up-to-date" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          echo "Latest upstream tag: $LATEST"
+          echo "tag=$LATEST" >> "$GITHUB_OUTPUT"
+
+          if git merge-base --is-ancestor "refs/tags/$LATEST" HEAD; then
+            if gh release view "$LATEST" > /dev/null 2>&1; then
+              echo "$LATEST is already merged and released."
+              echo "status=up-to-date" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            echo "$LATEST is already merged, but release is missing."
+            echo "status=release-only" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          # Attempt clean 3-way merge onto a temporary branch so main stays safe until tests pass.
+          if ! git merge --no-commit --no-ff "refs/tags/$LATEST"; then
+            CONFLICTS="$(git diff --name-only --diff-filter=U | sort)"
+            git merge --abort || true
+            TITLE="Upstream sync conflict: $LATEST"
+            EXISTING="$(gh issue list --state open --search "\"$TITLE\" in:title" --json number --jq '.[0].number // empty')"
+            if [ -z "$EXISTING" ]; then
+              BODY="$(printf 'Automatic merge of upstream tag `%s` from `fursonek/smooth` had conflicts in:\n\n```\n%s\n```\n\n`main` was left untouched. Resolve the merge locally, run `cargo test --workspace --locked`, push `main`, and tag `%s`.' "$LATEST" "$CONFLICTS" "$LATEST")"
+              gh issue create --title "$TITLE" --body "$BODY"
+            fi
+            echo "status=conflict" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          # Keep our fork's workflow files untouched so GITHUB_TOKEN can push without workflows scope.
+          if git diff --cached --name-only -- .github/workflows/ | grep -q .; then
+            git diff --cached --name-only --diff-filter=A -- .github/workflows/ | xargs -r git rm -f
+            git checkout HEAD -- .github/workflows/
+          fi
+
+          git commit -m "Merge upstream $LATEST into Smooth-taskbar"
+          git push --force origin "HEAD:refs/heads/sync/$LATEST"
+          echo "status=merged" >> "$GITHUB_OUTPUT"
+
+  verify:
+    needs: prepare
+    if: needs.prepare.outputs.status == 'merged'
+    runs-on: windows-latest
+    permissions:
+      contents: read
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: sync/${{ needs.prepare.outputs.tag }}
+          persist-credentials: false
+      - run: rustup update stable --no-self-update && rustup default stable
+      - run: cargo test --workspace --locked
+
+  publish-branch:
+    needs: [prepare, verify]
+    if: always() && (needs.prepare.outputs.status == 'merged' || needs.prepare.outputs.status == 'release-only')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      issues: write
+    outputs:
+      ready: ${{ steps.done.outputs.ready }}
+      tag: ${{ steps.done.outputs.tag }}
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TAG: ${{ needs.prepare.outputs.tag }}
+      STATUS: ${{ needs.prepare.outputs.status }}
+      VERIFY_RESULT: ${{ needs.verify.result }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          ref: main
+      - id: done
+        run: |
+          set -euo pipefail
+          if [ "$STATUS" = "release-only" ]; then
+            git tag -f "$TAG" HEAD
+            git push -f origin "refs/tags/$TAG"
+            echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          if [ "$VERIFY_RESULT" != "success" ]; then
+            git push origin --delete "sync/$TAG" || true
+            TITLE="Upstream sync test failure: $TAG"
+            EXISTING="$(gh issue list --state open --search "\"$TITLE\" in:title" --json number --jq '.[0].number // empty')"
+            if [ -z "$EXISTING" ]; then
+              RUN_URL="${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
+              gh issue create --title "$TITLE" --body "Merging upstream tag \`$TAG\` succeeded cleanly, but \`cargo test --workspace --locked\` failed on \`windows-latest\`: $RUN_URL. \`main\` was left untouched."
+            fi
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          git fetch origin "refs/heads/sync/$TAG:refs/remotes/origin/sync/$TAG"
+          git merge --ff-only "refs/remotes/origin/sync/$TAG"
+          git push origin main
+          git tag -f "$TAG" HEAD
+          git push -f origin "refs/tags/$TAG"
+          git push origin --delete "sync/$TAG" || true
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "ready=true" >> "$GITHUB_OUTPUT"
+
+  release:
+    needs: publish-branch
+    if: needs.publish-branch.outputs.ready == 'true'
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+      artifact-metadata: write
+    uses: ./.github/workflows/release.yml
+    with:
+      tag: ${{ needs.publish-branch.outputs.tag }}
+    secrets: inherit
