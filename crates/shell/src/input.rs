@@ -1388,11 +1388,13 @@ impl App {
             return;
         }
         if let Some(m) = &self.shown.menu {
-            let (letters, monitor) = (m.what == What::Menu(Menu::Letters), m.monitor);
+            let (what, letters, monitor, from) = (m.what.clone(), m.what == What::Menu(Menu::Letters), m.monitor, m.from);
             let l = c.to_uppercase().next().unwrap_or(c);
             if letters && crate::views::start::letters(&self.st).iter().any(|x| x.0 == l) {
                 self.close_menu();
                 self.go_to_letter(monitor, l, true);
+            } else if let Some(act) = Self::menu_shortcut(&what, l, self.st.can_hibernate) {
+                self.act(act, At { monitor, slot: Slot::Menu, from, x: from.x, y: from.y });
             } else if !letters {
                 self.menu_letter(l);
             }
@@ -1638,7 +1640,43 @@ impl App {
             self.focus_on(n, slot, p);
         }
     }
-    /// To the next entry of the menu that begins with a letter.
+    /// Windows Quick Link (Win+X) and Power submenu letter shortcuts.
+fn menu_shortcut(what: &What, key: char, can_hibernate: bool) -> Option<Act> {
+    match what {
+        What::Menu(Menu::System) => match key {
+            'F' => crate::search::tool("Installed apps").map(|x| x.2),
+            'O' => crate::search::tool("Power options").map(|x| x.2),
+            'V' => crate::search::tool("Event Viewer").map(|x| x.2),
+            'Y' => crate::search::tool("About this PC").map(|x| x.2),
+            'M' => crate::search::tool("Device Manager").map(|x| x.2),
+            'W' => crate::search::tool("Network connections").map(|x| x.2),
+            'K' => crate::search::tool("Disk Management").map(|x| x.2),
+            'G' => crate::search::tool("Computer Management").map(|x| x.2),
+            'I' => Some(Act::Terminal(false)),
+            'A' => Some(Act::Terminal(true)),
+            'T' => Some(Act::Url(util::system("taskmgr.exe"))),
+            'N' => Some(Act::Url("ms-settings:".into())),
+            'E' => Some(Act::Url(util::files())),
+            'S' => Some(Act::Open(What::Start)),
+            'R' => Some(Act::RunDialog),
+            'U' => Some(Act::Open(What::Menu(Menu::Power))),
+            'D' => Some(Act::ShowDesktop),
+            _ => None,
+        },
+        What::Menu(Menu::Power) => match key {
+            'U' => Some(Act::Session(Session::ShutDown)),
+            'R' => Some(Act::Session(Session::Restart)),
+            'S' => Some(Act::Session(Session::Sleep)),
+            'H' if can_hibernate => Some(Act::Session(Session::Hibernate)),
+            'I' => Some(Act::Session(Session::SignOut)),
+            'L' => Some(Act::Session(Session::Lock)),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// To the next entry of the menu that begins with a letter.
     fn menu_letter(&mut self, l: char) {
         let Some((n, Slot::Menu)) = self.front() else { return };
         let Some(s) = self.screens[n].surface(Slot::Menu) else { return };
@@ -2507,5 +2545,23 @@ mod tests {
         assert!(pointer_moved(&mut origin, (505, 300)));
         assert_eq!(origin, None);
         assert!(pointer_moved(&mut origin, (500, 300)));
+    }
+    #[test]
+    fn win_x_and_power_menu_shortcuts() {
+        let sys = What::Menu(Menu::System);
+        let pwr = What::Menu(Menu::Power);
+        assert!(matches!(App::menu_shortcut(&sys, 'U', false), Some(Act::Open(What::Menu(Menu::Power)))));
+        assert!(matches!(App::menu_shortcut(&sys, 'I', false), Some(Act::Terminal(false))));
+        assert!(matches!(App::menu_shortcut(&sys, 'A', false), Some(Act::Terminal(true))));
+        assert!(matches!(App::menu_shortcut(&sys, 'T', false), Some(Act::Url(_))));
+        assert!(matches!(App::menu_shortcut(&sys, 'R', false), Some(Act::RunDialog)));
+        assert!(matches!(App::menu_shortcut(&sys, 'D', false), Some(Act::ShowDesktop)));
+        assert!(matches!(App::menu_shortcut(&pwr, 'U', false), Some(Act::Session(Session::ShutDown))));
+        assert!(matches!(App::menu_shortcut(&pwr, 'R', false), Some(Act::Session(Session::Restart))));
+        assert!(matches!(App::menu_shortcut(&pwr, 'S', false), Some(Act::Session(Session::Sleep))));
+        assert!(matches!(App::menu_shortcut(&pwr, 'I', false), Some(Act::Session(Session::SignOut))));
+        assert!(matches!(App::menu_shortcut(&pwr, 'L', false), Some(Act::Session(Session::Lock))));
+        assert!(App::menu_shortcut(&pwr, 'H', false).is_none());
+        assert!(matches!(App::menu_shortcut(&pwr, 'H', true), Some(Act::Session(Session::Hibernate))));
     }
 }
