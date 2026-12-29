@@ -207,7 +207,11 @@ impl App {
                     self.st.toast = None;
                     self.dirty |= topic::NOTES;
                 }
-                if let Some(link) = smooth_platform::agents::root().and_then(|r| smooth_platform::agents::link(&r, &id)) {
+                if id.starts_with("agy:") {
+                    if let Some(app) = self.st.antigravity().map(|a| a.id.clone()) {
+                        self.act(Act::App(app), at);
+                    }
+                } else if let Some(link) = smooth_platform::agents::root().and_then(|r| smooth_platform::agents::link(&r, &id)) {
                     self.act(Act::Url(link), at);
                 }
             }

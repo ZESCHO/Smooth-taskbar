@@ -170,7 +170,7 @@ pub struct App {
     /// How full each limit was at the last look: account, limit, length.
     used_up: HashMap<(String, String, i64), f32>,
     /// When T3 Code last wrote something.
-    agents_at: Option<(u64, std::time::SystemTime)>,
+    agents_at: Option<(Option<(u64, std::time::SystemTime)>, Option<(u64, std::time::SystemTime)>)>,
     // The pointer and the keyboard.
     pub hover: Option<(isize, Slot, Option<Place>)>,
     /// Where it is, on which input window.
@@ -492,7 +492,7 @@ impl App {
             Some(What::Widget(i)) => Some(*i),
             _ => None,
         };
-        let measured = |i: &Island| matches!(i, Island::Memory | Island::Cpu | Island::Disk | Island::Network);
+        let measured = |i: &Island| matches!(i, Island::Memory | Island::Cpu | Island::Disk | Island::Network | Island::Gpu | Island::Telemetry);
         let stats = widget.is_some_and(|i| measured(&i)) || bar && self.st.cfg.bar.order.iter().any(measured);
         if stats && !self.waiting(Tick::Stats) {
             // Real numbers as soon as possible: the processor's load needs two looks.
@@ -565,9 +565,11 @@ impl App {
                 };
                 let bar = self.visible && !self.game && self.screens.iter().any(|s| s.side == Side::Here);
                 let disk_bar = bar && self.st.cfg.bar.order.contains(&Island::Disk);
+                let gpu_bar = bar && (self.st.cfg.bar.order.contains(&Island::Gpu) || self.st.cfg.bar.order.contains(&Island::Telemetry));
                 let ask = StatsAsk {
-                    disks: widget == Some(Island::Disk) || disk_bar,
+                    disks: matches!(widget, Some(Island::Disk | Island::Telemetry)) || disk_bar,
                     disk_activity: widget == Some(Island::Disk) || disk_bar && self.st.cfg.bar.disk == DiskShows::Activity,
+                    gpu: matches!(widget, Some(Island::Gpu | Island::Telemetry)) || gpu_bar,
                     top: match widget {
                         Some(Island::Memory) => Some(true),
                         Some(Island::Cpu) => Some(false),
@@ -669,7 +671,7 @@ impl App {
             Tick::Github => {
                 if !self.st.cfg.feeds.github.is_empty() {
                     jobs::github(&self.link, &self.st.cfg.feeds.github);
-                    self.after(Tick::Github, 60 * 60_000);
+                    self.after(Tick::Github, 10 * 60_000);
                 }
             }
             Tick::Limits => {
@@ -677,7 +679,9 @@ impl App {
                 self.after(Tick::Limits, if self.st.cfg.bar.order.contains(&Island::Ai) { 60_000 } else { 600_000 });
             }
             Tick::Agents if self.st.cfg.alerts.agents != Agents::Off => {
-                let now = smooth_platform::agents::root().and_then(|r| smooth_platform::agents::stamp(&r));
+                let t3 = smooth_platform::agents::root().and_then(|r| smooth_platform::agents::stamp(&r));
+                let hook = jobs::agent_status_stamp();
+                let now = (t3.is_some() || hook.is_some()).then_some((t3, hook));
                 if now != self.agents_at {
                     self.agents_at = now;
                     jobs::agents(&self.link);
@@ -1556,12 +1560,17 @@ impl App {
     /// How far the pointer is from the edge the bar is at, if it is on that screen.
     pub fn depth(&self, s: &Overlay) -> Option<i32> {
         let (x, y) = self.pointer();
-        (util::monitor_at(x, y) == s.m.id).then_some(if self.st.cfg.bar.edge == Edge::Bottom { s.m.y + s.m.h - y } else { y - s.m.y })
+        (util::monitor_at(x, y) == s.m.id).then_some(match self.st.cfg.bar.edge {
+            Edge::Bottom => s.m.y + s.m.h - y,
+            Edge::Top => y - s.m.y,
+            Edge::Left => x - s.m.x,
+            Edge::Right => s.m.x + s.m.w - x,
+        })
     }
     /// Where along the bar the pointer is, if it is on that screen.
     fn along(&self, s: &Overlay) -> Option<f32> {
         let (x, y) = self.pointer();
-        (util::monitor_at(x, y) == s.m.id).then(|| s.point(x - s.m.x, 0).0)
+        (util::monitor_at(x, y) == s.m.id).then(|| if self.st.cfg.bar.edge.vertical() { s.point(0, y - s.m.y).1 } else { s.point(x - s.m.x, 0).0 })
     }
     pub fn at_edge(&self, s: &Overlay) -> bool {
         self.depth(s).is_some_and(|d| (d as f32) <= (6.0 * s.scale).max(4.0))
@@ -1726,11 +1735,12 @@ impl App {
             What::Update if self.st.update.release.is_none() => self.look_for_update(),
             What::Widget(Island::Wallpaper) => jobs::wallpapers(&self.link),
             What::Widget(Island::Ai) => self.after(Tick::Limits, 0),
+            What::Widget(Island::Github) => self.after(Tick::Github, 0),
             What::Widget(Island::ScreenTime) => {
                 self.st.screen_day = 0;
                 self.screen_time();
             }
-            What::Widget(Island::Memory | Island::Cpu | Island::Disk | Island::Network) => {
+            What::Widget(Island::Memory | Island::Cpu | Island::Disk | Island::Network | Island::Gpu | Island::Telemetry) => {
                 self.st.top.clear();
                 self.later(Tick::Stats, 0);
             }
@@ -1997,7 +2007,8 @@ impl App {
         let mut news = smooth_core::agents::news(&was, now);
         news.retain(|a| a.phase.wanted(self.st.cfg.alerts.agents));
         let Some(a) = news.into_iter().max_by_key(|a| (a.phase.waits(), a.phase == Phase::Failed)).cloned() else { return };
-        let app = self.st.t3().map_or(String::new(), |a| a.id.clone());
+        let is_agy = a.id.starts_with("agy:");
+        let app = if is_agy { self.st.antigravity() } else { self.st.t3() }.map_or(String::new(), |a| a.id.clone());
         let looking = !app.is_empty() && self.st.owner.get(&self.st.active) == Some(&app);
         if looking || self.quiet() {
             return;
@@ -2005,7 +2016,7 @@ impl App {
         let body = [crate::views::bar::doing(a.phase), a.project.as_str()].into_iter().filter(|t| !t.is_empty()).collect::<Vec<_>>().join(" · ");
         self.say(&a.title, &body);
         if let Some(t) = &mut self.st.toast {
-            (t.note.app, t.note.aumid, t.to) = ("T3 Code".into(), app, To::Thread(a.id));
+            (t.note.app, t.note.aumid, t.to) = (if is_agy { "Antigravity" } else { "T3 Code" }.into(), app, To::Thread(a.id));
         }
     }
     // New versions.

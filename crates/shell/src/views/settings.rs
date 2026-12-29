@@ -187,11 +187,15 @@ pub fn island_name(i: Island) -> &'static str {
         Island::Cpu => tr("Processor"),
         Island::Disk => tr("Disks"),
         Island::Network => tr("Network"),
+        Island::Gpu => tr("GPU"),
+        Island::Telemetry => tr("System"),
+        Island::Countdown => tr("Countdown"),
         Island::Ai => tr("AI limits"),
         Island::Github => "GitHub",
         Island::ScreenTime => tr("Screen time"),
         Island::Wallpaper => tr("Wallpaper"),
         Island::ShowDesktop => tr("Show desktop"),
+        Island::ReserveSpace => tr("Keep space for the bar"),
     }
 }
 
@@ -239,7 +243,11 @@ fn rows(l: &mut List, p: Page) {
         }
         Page::Bar => {
             l.section(tr("Position"));
-            l.pick(tr("Place on the screen"), "", picks!(cfg.bar.edge, bar.edge; tr("Bottom") => Edge::Bottom, tr("Top") => Edge::Top));
+            l.pick(
+                tr("Place on the screen"),
+                "",
+                picks!(cfg.bar.edge, bar.edge; tr("Bottom") => Edge::Bottom, tr("Top") => Edge::Top, tr("Left") => Edge::Left, tr("Right") => Edge::Right),
+            );
             l.toggle(tr("On every screen"), "", cfg.bar.all_screens, |c| c.bar.all_screens ^= true);
             if cfg.bar.all_screens {
                 l.pick(
@@ -389,6 +397,19 @@ fn rows(l: &mut List, p: Page) {
             ways.retain(|w| w.1 != Claude::App || st.found.claude);
             l.choose("Claude", sub, &ways.into_iter().map(|(n, c)| (n.to_string(), now == c, Act::Claude(c))).collect::<Vec<_>>());
             l.toggle("Codex", tr("Reads what it writes down on this PC"), cfg.ai.codex, |c| c.ai.codex ^= true);
+            match st.found.antigravity {
+                Some(n) => {
+                    let sub = if n > 0 {
+                        format!("{} {}", tr("Found:"), plural(n as u64, "account with limits", "accounts with limits"))
+                    } else {
+                        tr("Reads your quotas from the Antigravity CLI").to_string()
+                    };
+                    l.toggle("Antigravity", &sub, cfg.ai.antigravity, |c| c.ai.antigravity ^= true);
+                }
+                None => {
+                    l.row("Antigravity", tr("Not on this PC"), 0.0);
+                }
+            }
             for (i, s) in cfg.ai.sources.iter().enumerate() {
                 let name = if s.starts_with("https://") { short_url(s) } else { smooth_platform::util::file_stem(s) };
                 let sub = match st.found.own.get(i) {

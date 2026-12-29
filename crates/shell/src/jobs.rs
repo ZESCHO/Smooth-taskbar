@@ -198,6 +198,7 @@ fn keep_picture(p: &Pixels, png: Option<&[u8]>, from: &str) -> Option<Copied> {
 pub struct StatsAsk {
     pub disks: bool,
     pub disk_activity: bool,
+    pub gpu: bool,
     pub top: Option<bool>,
 }
 
@@ -211,7 +212,7 @@ pub fn stats(link: &Link) -> Sender<StatsAsk> {
             while let Ok(next) = rx.try_recv() {
                 ask = next;
             }
-            let now = s.sample(ask.disks, ask.disk_activity);
+            let now = s.sample(ask.disks, ask.disk_activity, ask.gpu);
             let list = match ask.top {
                 Some(m) => Some(s.top(6, m)),
                 None => {
@@ -357,13 +358,44 @@ pub fn calendars(link: &Link, urls: Vec<String>) {
 fn hash(s: &str) -> u64 {
     s.bytes().fold(0xcbf2_9ce4_8422_2325, |h, b| (h ^ b as u64).wrapping_mul(0x100_0000_01b3))
 }
+fn gh_bin() -> Option<PathBuf> {
+    let default = PathBuf::from(r"C:\Program Files\GitHub CLI\gh.exe");
+    if default.is_file() {
+        return Some(default);
+    }
+    let path = std::env::var_os("PATH")?;
+    std::env::split_paths(&path).map(|d| d.join("gh.exe")).find(|p| p.is_file())
+}
+fn github_private(user: &str) -> Option<Vec<(Date, u8, u32)>> {
+    use std::os::windows::process::CommandExt;
+    use windows::Win32::System::Threading::CREATE_NO_WINDOW;
+    let bin = gh_bin()?;
+    let start = Date::of(os::util::now()).add(-370);
+    let since = format!("{:04}-{:02}-{:02}T00:00:00Z", start.y, start.m, start.d);
+    const QUERY: &str = "query($since: GitTimestamp!) { viewer { login contributionsCollection { restrictedContributionsCount commitContributionsByRepository(maxRepositories: 100) { repository { isPrivate } } contributionCalendar { weeks { contributionDays { date contributionCount } } } } repositories(first: 100, privacy: PRIVATE, affiliations: [OWNER, COLLABORATOR, ORGANIZATION_MEMBER], orderBy: {field: PUSHED_AT, direction: DESC}) { nodes { isPrivate defaultBranchRef { target { ... on Commit { history(first: 100, since: $since) { nodes { committedDate author { user { login } } } } } } } } } } }";
+    let out = std::process::Command::new(&bin)
+        .args(["api", "graphql", "-f", &format!("query={QUERY}"), "-f", &format!("since={since}")])
+        .creation_flags(CREATE_NO_WINDOW.0)
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let json = String::from_utf8_lossy(&out.stdout);
+    feeds::contributions_graphql(&json, user, to_local).filter(|v| !v.is_empty())
+}
 pub fn github(link: &Link, user: &str) {
     if user.is_empty() || !user.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {
         return;
     }
+    let user = user.to_string();
     let url = format!("https://github.com/users/{user}/contributions");
     let link = link.clone();
     thread("github", move || {
+        if let Some(days) = github_private(&user) {
+            link.send(Msg::Github(days));
+            return;
+        }
         if let Ok(t) = os::web::get(&url) {
             link.send(Msg::Github(feeds::contributions(&t)));
         }
@@ -386,6 +418,8 @@ pub struct Found {
     pub t3: Option<usize>,
     /// The Claude app writes its limits down here.
     pub claude: bool,
+    /// Quota groups read from Antigravity CLI; `None` when `agy` is not on this PC.
+    pub antigravity: Option<usize>,
     /// Accounts in each source of one's own.
     pub own: Vec<usize>,
 }
@@ -397,11 +431,25 @@ fn t3_files() -> Option<Vec<PathBuf>> {
     v.sort();
     Some(v)
 }
+pub fn agent_status_file() -> PathBuf {
+    data_dir().join("agent-status.json")
+}
+pub fn agent_status_stamp() -> Option<(u64, std::time::SystemTime)> {
+    let m = agent_status_file().metadata().ok()?;
+    Some((m.len(), m.modified().ok()?))
+}
 pub fn agents(link: &Link) {
     let link = link.clone();
     thread("agents", move || {
-        let rows = os::agents::root().and_then(|r| os::agents::read(&r));
-        link.send(Msg::Agents(rows.map(|r| smooth_core::agents::agents(&r))));
+        let mut all = os::agents::root().and_then(|r| os::agents::read(&r)).map(|r| smooth_core::agents::agents(&r));
+        if let Ok(text) = std::fs::read_to_string(agent_status_file()) {
+            let hooked = smooth_core::agents::hook_agents(&text, os::util::now());
+            match &mut all {
+                Some(v) => v.extend(hooked),
+                None => all = Some(hooked),
+            }
+        }
+        link.send(Msg::Agents(all));
     });
 }
 /// Reads the limits the tools left on this computer, and whatever else the settings name.
@@ -426,9 +474,18 @@ pub fn limits(link: &Link, cfg: &smooth_core::config::Ai) {
         // It reads all accounts together, so one that stayed behind was removed there.
         let newest = t3.iter().map(|p| p.seen).max().unwrap_or(0);
         t3.retain(|p| p.seen > newest - 86400);
-        let mut found = Found { codex_since, t3: files.map(|_| t3.len()), claude, own: vec![] };
+        let agy_bin = antigravity_bin();
+        let agy_plans = if cfg.antigravity && agy_bin.is_some() {
+            antigravity_cached(&link, &cfg, agy_bin.as_ref().unwrap())
+        } else {
+            vec![]
+        };
+        let mut found = Found { codex_since, t3: files.map(|_| t3.len()), claude, antigravity: agy_bin.as_ref().map(|_| agy_plans.len()), own: vec![] };
         if cfg.t3 {
             all.extend(t3);
+        }
+        if cfg.antigravity {
+            all.extend(agy_plans);
         }
         for s in &cfg.sources {
             let own = match s.starts_with("https://") {
@@ -439,12 +496,13 @@ pub fn limits(link: &Link, cfg: &smooth_core::config::Ai) {
             all.extend(own);
         }
         all = usage::merge(all);
-        // Claude and Codex first, accounts of one service together.
+        // Claude, Codex, and Antigravity first, accounts of one service together.
         let maker: Vec<String> = all.iter().map(|p| p.maker.clone()).collect();
         all.sort_by_key(|p| match p.id.as_str() {
             "claude" => 0,
             "codex" => 1,
-            _ => 2 + maker.iter().position(|m| *m == p.maker).unwrap_or(0),
+            id if id.starts_with("antigravity:") => 2,
+            _ => 3 + maker.iter().position(|m| *m == p.maker).unwrap_or(0),
         });
         // A slow custom source may have kept this worker alive across an account switch.
         if home.as_ref().and_then(|p| age(&p.join("auth.json"))) == codex_since {
@@ -485,6 +543,83 @@ fn claude_app(f: Dated) -> Option<Plan> {
 }
 fn codex_home() -> Option<PathBuf> {
     std::env::var_os("CODEX_HOME").filter(|p| !p.is_empty()).map(PathBuf::from).or_else(|| Some(PathBuf::from(std::env::var_os("USERPROFILE")?).join(".codex")))
+}
+fn antigravity_cache() -> PathBuf {
+    data_dir().join("antigravity.json")
+}
+/// Locate `agy.exe` in its default install folder or on `PATH`.
+fn antigravity_bin() -> Option<PathBuf> {
+    if let Some(local) = std::env::var_os("LOCALAPPDATA") {
+        let p = PathBuf::from(local).join(r"agy\bin\agy.exe");
+        if p.is_file() {
+            return Some(p);
+        }
+    }
+    let path = std::env::var_os("PATH")?;
+    std::env::split_paths(&path).map(|d| d.join("agy.exe")).find(|p| p.is_file())
+}
+/// Returns the cached Antigravity quota groups right away and refreshes them in the background via `agy usage --json`.
+fn antigravity_cached(link: &Link, cfg: &smooth_core::config::Ai, bin: &PathBuf) -> Vec<Plan> {
+    use std::os::windows::process::CommandExt;
+    use windows::Win32::System::Threading::CREATE_NO_WINDOW;
+    static KEPT: Mutex<Option<(Option<Instant>, Vec<Plan>)>> = Mutex::new(None);
+    static BUSY: AtomicBool = AtomicBool::new(false);
+
+    let (plans, stale) = {
+        let mut kept = KEPT.lock().unwrap();
+        if kept.is_none() {
+            let f = antigravity_cache();
+            let disk = std::fs::read_to_string(&f).ok().map(|t| usage::antigravity(&t, age(&f).unwrap_or_else(os::util::now))).unwrap_or_default();
+            *kept = Some((None, disk));
+        }
+        let (fetched_at, plans) = kept.as_ref().unwrap();
+        let stale = fetched_at.is_none_or(|t| t.elapsed().as_secs() >= 120);
+        (plans.clone(), stale)
+    };
+
+    if stale && !BUSY.swap(true, SeqCst) {
+        let (link, cfg, bin) = (link.clone(), cfg.clone(), bin.clone());
+        thread("antigravity", move || {
+            let out = std::process::Command::new(&bin)
+                .args(["usage", "--json"])
+                .creation_flags(CREATE_NO_WINDOW.0)
+                .output();
+            let now = os::util::now();
+            let fresh = out
+                .ok()
+                .filter(|o| o.status.success())
+                .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
+                .and_then(|text| {
+                    let parsed = usage::antigravity(&text, now);
+                    if parsed.is_empty() {
+                        None
+                    } else {
+                        let _ = smooth_core::store::write_atomic(&antigravity_cache(), text.as_bytes());
+                        Some(parsed)
+                    }
+                });
+            let changed = {
+                let mut kept = KEPT.lock().unwrap();
+                match fresh {
+                    Some(p) => {
+                        let diff = kept.as_ref().is_none_or(|k| k.1 != p);
+                        *kept = Some((Some(Instant::now()), p));
+                        diff
+                    }
+                    None => {
+                        let prev = kept.as_ref().map(|k| k.1.clone()).unwrap_or_default();
+                        *kept = Some((Some(Instant::now()), prev));
+                        false
+                    }
+                }
+            };
+            BUSY.store(false, SeqCst);
+            if changed {
+                limits(&link, &cfg);
+            }
+        });
+    }
+    plans
 }
 fn codex(root: PathBuf, since: Option<i64>) -> Option<Plan> {
     use std::io::{Read, Seek, SeekFrom};

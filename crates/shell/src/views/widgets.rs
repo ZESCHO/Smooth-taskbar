@@ -30,6 +30,16 @@ pub fn size(st: &State, ctx: Ctx, w: &What) -> (f32, f32) {
             Island::Memory | Island::Cpu => (340.0, PAD * 2.0 + 30.0 + 92.0 + 34.0 + TOP as f32 * 38.0),
             Island::Network => (340.0, PAD * 2.0 + 30.0 + 150.0 + 66.0),
             Island::Disk => (330.0, PAD * 2.0 + 34.0 + st.stats.disks.len().max(1) as f32 * 72.0 + 40.0),
+            Island::Gpu => (350.0, PAD * 2.0 + 30.0 + 196.0),
+            Island::Telemetry => {
+                let gpu_h = if st.stats.gpu.is_some() { 116.0 } else { 0.0 };
+                let disks_h = st.stats.disks.len().min(3) as f32 * 56.0;
+                (410.0, (PAD * 2.0 + 30.0 + gpu_h + 110.0 + disks_h + 62.0).min(max))
+            }
+            Island::Countdown => {
+                let rows = st.cfg.feeds.countdowns.len().max(1) as f32;
+                (350.0, (PAD * 2.0 + 34.0 + if st.cfg.feeds.countdowns.is_empty() { 150.0 } else { rows * 68.0 }).min(max))
+            }
             Island::Ai => (404.0, (PAD * 2.0 + 34.0 + if plans(st).next().is_none() { 210.0 } else { plans_height(st) - 10.0 }).min(max).min(620.0)),
             Island::Github => (400.0, 260.0),
             Island::ScreenTime => (350.0, PAD * 2.0 + 40.0 + 60.0 + 118.0 + 8.0 + 6.0 * 38.0),
@@ -130,6 +140,9 @@ pub fn draw(ui: &mut Ui, w: &What) {
             a.cut_top(6.0);
             ui.button(a.cut_top(34.0), None, tr("Free up space"), Kind::Normal, Act::Url("ms-settings:storagesense".into()));
         }
+        Island::Gpu => gpu_view(ui, a),
+        Island::Telemetry => telemetry(ui, a),
+        Island::Countdown => countdowns_view(ui, a),
         Island::Ai => limits(ui, a),
         Island::Github => github(ui, a),
         Island::ScreenTime => screen(ui, a),
@@ -158,6 +171,133 @@ pub fn draw(ui: &mut Ui, w: &What) {
             }
         }
         _ => {}
+    }
+}
+
+fn gpu_card(ui: &mut Ui, r: Rect, g: &smooth_platform::stats::Gpu) {
+    let c = ui.c;
+    ui.card(r);
+    let mut q = r.inset(14.0, 12.0);
+    let mut head = q.cut_top(20.0);
+    let right = if g.power_w > 0.5 { format!("{}°C · {:.0} W", g.temp, g.power_w) } else { format!("{}°C", g.temp) };
+    let rw = ui.p.measure(&right, 12.0, 600) + 6.0;
+    ui.right(&right, head.cut_right(rw), 12.0, 600, temp_color(&c, g.temp));
+    ui.text(&g.name, head, 13.0, 600, c.text);
+    q.cut_top(6.0);
+    let mut mid = q.cut_top(42.0);
+    let ring = mid.cut_left(44.0);
+    ui.p.ring(ring.cx(), ring.cy(), 18.0, 4.5, g.load, load_color(&c, g.load), c.track);
+    mid.cut_left(10.0);
+    ui.text(&percent(g.load), mid.cut_left(64.0), 20.0, 600, c.text);
+    let vram = if g.mem_total > 0 { g.mem_used as f32 / g.mem_total as f32 } else { 0.0 };
+    let mut vcol = mid;
+    let vt = format!("VRAM {} / {}", bytes(g.mem_used), bytes(g.mem_total));
+    ui.text(&vt, vcol.cut_top(18.0), 11.5, 400, c.dim);
+    let bar = rect(vcol.x, vcol.y + 7.0, vcol.w, 6.0);
+    ui.p.fill(bar, 3.0, c.track);
+    if vram > 0.0 {
+        ui.p.fill(rect(bar.x, bar.y, (bar.w * vram).max(6.0), bar.h), 3.0, load_color(&c, vram));
+    }
+}
+
+fn gpu_view(ui: &mut Ui, mut a: Rect) {
+    let st = ui.st;
+    title(ui, &mut a, tr("GPU"), "");
+    let Some(g) = &st.stats.gpu else {
+        ui.empty(a, g::SPEED, tr("No GPU detected"), "");
+        return;
+    };
+    gpu_card(ui, a.cut_top(104.0), g);
+    a.cut_top(10.0);
+    let c = ui.c;
+    let cols = a.cut_top(72.0).columns(2, 10.0);
+    ui.card(cols[0]);
+    ui.text(tr("Temperature"), rect(cols[0].x + 14.0, cols[0].y + 12.0, cols[0].w - 20.0, 18.0), 12.0, 400, c.dim);
+    ui.text(&format!("{}°C", g.temp), rect(cols[0].x + 14.0, cols[0].y + 34.0, cols[0].w - 20.0, 26.0), 20.0, 600, temp_color(&c, g.temp));
+    ui.card(cols[1]);
+    ui.text(tr("Power"), rect(cols[1].x + 14.0, cols[1].y + 12.0, cols[1].w - 20.0, 18.0), 12.0, 400, c.dim);
+    ui.text(&format!("{:.1} W", g.power_w), rect(cols[1].x + 14.0, cols[1].y + 34.0, cols[1].w - 20.0, 26.0), 20.0, 600, c.text);
+}
+
+fn telemetry(ui: &mut Ui, mut a: Rect) {
+    let (st, c) = (ui.st, ui.c);
+    title(ui, &mut a, tr("System"), "");
+    if let Some(g) = &st.stats.gpu {
+        gpu_card(ui, a.cut_top(104.0), g);
+        a.cut_top(10.0);
+    }
+    let cols = a.cut_top(98.0).columns(2, 10.0);
+    // CPU card
+    {
+        let r = cols[0];
+        ui.card(r);
+        let mut q = r.inset(12.0, 10.0);
+        let mut head = q.cut_top(22.0);
+        ui.right(&percent(st.stats.cpu), head.cut_right(48.0), 14.0, 600, c.text);
+        ui.text(tr("Processor"), head, 12.5, 600, c.dim);
+        let mut h: Vec<f32> = st.cpu.iter().copied().collect();
+        while h.len() < 40 {
+            h.insert(0, 0.0);
+        }
+        ui.p.chart(q.inset(0.0, 6.0), &h[h.len() - 40..], 1.8, load_color(&c, st.stats.cpu), true);
+    }
+    // RAM card
+    {
+        let r = cols[1];
+        ui.card(r);
+        let mut q = r.inset(12.0, 10.0);
+        let s = &st.stats;
+        let mem = if s.mem_total > 0 { s.mem_used as f32 / s.mem_total as f32 } else { 0.0 };
+        let mut head = q.cut_top(22.0);
+        ui.right(&percent(mem), head.cut_right(48.0), 14.0, 600, c.text);
+        ui.text(tr("Memory"), head, 12.5, 600, c.dim);
+        q.cut_top(8.0);
+        ui.text(&format!("{} / {}", bytes(s.mem_used), bytes(s.mem_total)), q.cut_top(18.0), 12.0, 400, c.text);
+        let bar = rect(q.x, q.bottom() - 10.0, q.w, 7.0);
+        ui.p.fill(bar, 3.5, c.track);
+        ui.p.fill(rect(bar.x, bar.y, (bar.w * mem).max(7.0), bar.h), 3.5, load_color(&c, mem));
+    }
+    a.cut_top(10.0);
+    for d in st.stats.disks.iter().take(3) {
+        let r = a.cut_top(52.0).inset(0.0, 3.0);
+        ui.card(r);
+        let mut q = r.inset(12.0, 8.0);
+        let name = if d.label.is_empty() { format!("{} {}:", tr("Disk"), d.letter) } else { format!("{} ({}:)", d.label, d.letter) };
+        let mut t = q.cut_top(18.0);
+        ui.right(&tr("{} free").replace("{}", &bytes(d.free)), t.cut_right(110.0), 11.5, 400, c.dim);
+        ui.text(&name, t, 12.5, 600, c.text);
+        let b = rect(q.x, q.bottom() - 7.0, q.w, 5.0);
+        let v = 1.0 - d.free as f32 / d.total.max(1) as f32;
+        ui.p.fill(b, 2.5, c.track);
+        ui.p.fill(rect(b.x, b.y, (b.w * v).max(5.0), b.h), 2.5, load_color(&c, v));
+        ui.spot(r, &name, 12.0, Act::Url(format!("{}:\\", d.letter)));
+    }
+    a.cut_top(6.0);
+    let net_cols = a.cut_top(52.0).columns(2, 10.0);
+    for (r, (l, v, col)) in net_cols.into_iter().zip([(tr("Download"), st.stats.down, c.accent), (tr("Upload"), st.stats.up, c.good)]) {
+        ui.card(r);
+        ui.p.circle(r.x + 15.0, r.y + 17.0, 3.5, col);
+        ui.text(l, rect(r.x + 25.0, r.y + 8.0, r.w - 30.0, 16.0), 11.5, 400, c.dim);
+        ui.text(&speed(v), rect(r.x + 12.0, r.y + 26.0, r.w - 18.0, 20.0), 13.5, 600, c.text);
+    }
+}
+
+fn countdowns_view(ui: &mut Ui, mut a: Rect) {
+    let (st, c) = (ui.st, ui.c);
+    title(ui, &mut a, tr("Countdown"), "");
+    if st.cfg.feeds.countdowns.is_empty() {
+        ui.empty(a, g::TIMER, tr("No countdowns yet"), tr("Add entries under [feeds.countdowns] in config.toml"));
+        return;
+    }
+    for cd in &st.cfg.feeds.countdowns {
+        let r = a.cut_top(64.0).inset(0.0, 4.0);
+        ui.card(r);
+        let mut q = r.inset(14.0, 10.0);
+        let left_str = cd.left(st.now).map(countdown_full).unwrap_or_else(|| "—".into());
+        let rw = ui.p.measure(&left_str, 16.0, 600) + 8.0;
+        ui.right(&left_str, q.cut_right(rw), 16.0, 600, c.accent);
+        ui.text(&cd.title, q.cut_top(20.0), 13.5, 600, c.text);
+        ui.text(&cd.target, q, 11.5, 400, c.dim);
     }
 }
 

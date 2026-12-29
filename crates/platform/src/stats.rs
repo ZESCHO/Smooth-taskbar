@@ -7,6 +7,7 @@ use windows::Win32::NetworkManagement::IpHelper::*;
 use windows::Win32::Storage::FileSystem::*;
 use windows::Win32::System::Diagnostics::ToolHelp::*;
 use windows::Win32::System::Ioctl::*;
+use windows::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
 use windows::Win32::System::ProcessStatus::*;
 use windows::Win32::System::SystemInformation::*;
 use windows::Win32::System::Threading::*;
@@ -22,6 +23,17 @@ pub struct Disk {
     pub busy: f32,
 }
 #[derive(Clone, Debug, PartialEq, Default)]
+pub struct Gpu {
+    pub name: String,
+    /// 0–1.
+    pub load: f32,
+    /// Degrees Celsius.
+    pub temp: u32,
+    pub mem_used: u64,
+    pub mem_total: u64,
+    pub power_w: f32,
+}
+#[derive(Clone, Debug, PartialEq, Default)]
 pub struct Stats {
     /// 0–1.
     pub cpu: f32,
@@ -31,6 +43,7 @@ pub struct Stats {
     /// Bytes per second.
     pub down: f64,
     pub up: f64,
+    pub gpu: Option<Gpu>,
 }
 #[derive(Clone, Debug, PartialEq)]
 pub struct Process {
@@ -49,6 +62,7 @@ pub struct Sampler {
     per_process: HashMap<u32, (u64, u64)>,
     process_total: u64,
     top_at: Option<Instant>,
+    nvml: Option<Option<Nvml>>,
 }
 
 fn ft(t: FILETIME) -> u64 {
@@ -64,7 +78,7 @@ fn cpu_times() -> (u64, u64) {
 }
 
 impl Sampler {
-    pub fn sample(&mut self, disks: bool, disk_activity: bool) -> Stats {
+    pub fn sample(&mut self, disks: bool, disk_activity: bool, gpu: bool) -> Stats {
         let (idle, total) = cpu_times();
         let (di, dt) = (idle.saturating_sub(self.cpu.0), total.saturating_sub(self.cpu.1));
         let first = self.cpu.1 == 0;
@@ -87,7 +101,8 @@ impl Sampler {
         } else {
             self.drives.clear();
         }
-        Stats { cpu: if first || dt == 0 { 0.0 } else { 1.0 - di as f32 / dt as f32 }, mem_used: m.ullTotalPhys - m.ullAvailPhys, mem_total: m.ullTotalPhys, disks: list, down, up }
+        let gpu = if gpu { self.nvml.get_or_insert_with(Nvml::load).as_ref().and_then(Nvml::sample) } else { None };
+        Stats { cpu: if first || dt == 0 { 0.0 } else { 1.0 - di as f32 / dt as f32 }, mem_used: m.ullTotalPhys - m.ullAvailPhys, mem_total: m.ullTotalPhys, disks: list, down, up, gpu }
     }
 
     /// Partitions of one drive share its activity, as in Task Manager.
@@ -232,6 +247,109 @@ pub fn disks() -> Vec<Disk> {
         .collect()
 }
 
+#[repr(C)]
+struct NvmlUtil {
+    gpu: u32,
+    memory: u32,
+}
+#[repr(C)]
+struct NvmlMem {
+    total: u64,
+    free: u64,
+    used: u64,
+}
+struct Nvml {
+    lib: HMODULE,
+    dev: *mut std::ffi::c_void,
+    name: String,
+    shutdown: unsafe extern "C" fn() -> u32,
+    util: unsafe extern "C" fn(*mut std::ffi::c_void, *mut NvmlUtil) -> u32,
+    temp: unsafe extern "C" fn(*mut std::ffi::c_void, u32, *mut u32) -> u32,
+    mem: unsafe extern "C" fn(*mut std::ffi::c_void, *mut NvmlMem) -> u32,
+    power: Option<unsafe extern "C" fn(*mut std::ffi::c_void, *mut u32) -> u32>,
+}
+impl Nvml {
+    fn load() -> Option<Nvml> {
+        unsafe {
+            let lib = LoadLibraryW(w!("nvml.dll")).ok()?;
+            macro_rules! sym {
+                ($name:literal, $ty:ty) => {{
+                    let p = GetProcAddress(lib, PCSTR(concat!($name, "\0").as_ptr()));
+                    p.map(|f| std::mem::transmute::<_, $ty>(f))
+                }};
+            }
+            let Some(init) = sym!("nvmlInit_v2", unsafe extern "C" fn() -> u32) else {
+                let _ = FreeLibrary(lib);
+                return None;
+            };
+            let Some(shutdown) = sym!("nvmlShutdown", unsafe extern "C" fn() -> u32) else {
+                let _ = FreeLibrary(lib);
+                return None;
+            };
+            let Some(get_dev) = sym!("nvmlDeviceGetHandleByIndex_v2", unsafe extern "C" fn(u32, *mut *mut std::ffi::c_void) -> u32) else {
+                let _ = FreeLibrary(lib);
+                return None;
+            };
+            let Some(get_name) = sym!("nvmlDeviceGetName", unsafe extern "C" fn(*mut std::ffi::c_void, *mut u8, u32) -> u32) else {
+                let _ = FreeLibrary(lib);
+                return None;
+            };
+            let Some(util) = sym!("nvmlDeviceGetUtilizationRates", unsafe extern "C" fn(*mut std::ffi::c_void, *mut NvmlUtil) -> u32) else {
+                let _ = FreeLibrary(lib);
+                return None;
+            };
+            let Some(temp) = sym!("nvmlDeviceGetTemperature", unsafe extern "C" fn(*mut std::ffi::c_void, u32, *mut u32) -> u32) else {
+                let _ = FreeLibrary(lib);
+                return None;
+            };
+            let Some(mem) = sym!("nvmlDeviceGetMemoryInfo", unsafe extern "C" fn(*mut std::ffi::c_void, *mut NvmlMem) -> u32) else {
+                let _ = FreeLibrary(lib);
+                return None;
+            };
+            let power = sym!("nvmlDeviceGetPowerUsage", unsafe extern "C" fn(*mut std::ffi::c_void, *mut u32) -> u32);
+            if init() != 0 {
+                let _ = FreeLibrary(lib);
+                return None;
+            }
+            let mut dev = std::ptr::null_mut();
+            if get_dev(0, &mut dev) != 0 || dev.is_null() {
+                shutdown();
+                let _ = FreeLibrary(lib);
+                return None;
+            }
+            let mut buf = [0u8; 96];
+            let name = if get_name(dev, buf.as_mut_ptr(), buf.len() as u32) == 0 {
+                let len = buf.iter().position(|&b| b == 0).unwrap_or(buf.len());
+                String::from_utf8_lossy(&buf[..len]).trim().trim_start_matches("NVIDIA GeForce ").to_string()
+            } else {
+                "GPU".into()
+            };
+            Some(Nvml { lib, dev, name, shutdown, util, temp, mem, power })
+        }
+    }
+    fn sample(&self) -> Option<Gpu> {
+        unsafe {
+            let mut u = NvmlUtil { gpu: 0, memory: 0 };
+            let mut t = 0u32;
+            let mut m = NvmlMem { total: 0, free: 0, used: 0 };
+            let mut mw = 0u32;
+            let load = if (self.util)(self.dev, &mut u) == 0 { (u.gpu as f32 / 100.0).clamp(0.0, 1.0) } else { 0.0 };
+            let temp = if (self.temp)(self.dev, 0, &mut t) == 0 { t } else { 0 };
+            let (mem_used, mem_total) = if (self.mem)(self.dev, &mut m) == 0 { (m.used, m.total) } else { (0, 0) };
+            let power_w = self.power.and_then(|f| (f(self.dev, &mut mw) == 0).then_some(mw as f32 / 1000.0)).unwrap_or(0.0);
+            Some(Gpu { name: self.name.clone(), load, temp, mem_used, mem_total, power_w })
+        }
+    }
+}
+impl Drop for Nvml {
+    fn drop(&mut self) {
+        unsafe {
+            (self.shutdown)();
+            let _ = FreeLibrary(self.lib);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -261,8 +379,9 @@ mod tests {
     fn sample_skips_disks_and_clears_drive_history_when_unused() {
         let mut s = Sampler::default();
         s.drives.insert(0, (10, 20));
-        let out = s.sample(false, false);
+        let out = s.sample(false, false, false);
         assert!(out.disks.is_empty());
         assert!(s.drives.is_empty());
+        assert!(out.gpu.is_none());
     }
 }

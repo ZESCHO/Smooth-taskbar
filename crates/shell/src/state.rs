@@ -622,6 +622,10 @@ impl State {
     pub fn t3(&self) -> Option<&os::apps::App> {
         self.apps.iter().find(|a| a.name.starts_with("T3 Code"))
     }
+    /// Antigravity, if it is installed.
+    pub fn antigravity(&self) -> Option<&os::apps::App> {
+        self.apps.iter().find(|a| a.name.eq_ignore_ascii_case("Antigravity") || a.name.starts_with("Antigravity"))
+    }
     /// The agents that wait for the user, or else those at work, if that is of interest.
     pub fn busy_agents(&self) -> Vec<&Agent> {
         let all = || self.agents.iter().flatten();

@@ -104,6 +104,38 @@ pub fn agents(rows: &[Row]) -> Vec<Agent> {
     out
 }
 
+/// Parses external agent status hooks (e.g., Antigravity `hooks.json` writing `agent-status.json`).
+/// Stale `working` entries older than 10 minutes are dropped so a crashed session never sticks.
+pub fn hook_agents(json: &str, now: i64) -> Vec<Agent> {
+    let Ok(v) = serde_json::from_str::<Value>(json) else { return vec![] };
+    let list = match v.get("agents").unwrap_or(&v) {
+        Value::Array(a) => a.clone(),
+        obj if obj.is_object() => vec![obj.clone()],
+        _ => return vec![],
+    };
+    let mut out = vec![];
+    for item in list {
+        let Some(id) = item.get("id").and_then(Value::as_str).filter(|s| !s.is_empty()) else { continue };
+        let updated = item.get("updated").and_then(Value::as_i64).unwrap_or(now);
+        let phase = match item.get("phase").and_then(Value::as_str).unwrap_or("") {
+            "working" => Phase::Working,
+            "question" => Phase::Question,
+            "approval" => Phase::Approval,
+            "done" => Phase::Done,
+            "failed" => Phase::Failed,
+            _ => Phase::Idle,
+        };
+        if phase == Phase::Working && now - updated > 600 {
+            continue;
+        }
+        let app = item.get("app").and_then(Value::as_str).unwrap_or("Antigravity");
+        let title = item.get("title").and_then(Value::as_str).filter(|s| !s.is_empty()).unwrap_or(app);
+        let run = item.get("run").and_then(Value::as_str).map(String::from).unwrap_or_else(|| updated.to_string());
+        out.push(Agent { id: id.into(), title: title.into(), project: app.into(), run, phase });
+    }
+    out
+}
+
 /// What the user may want to hear about since the last look. A thread seen for the first time is no news:
 /// it has only been renamed or opened again.
 pub fn news<'a>(was: &[Agent], now: &'a [Agent]) -> Vec<&'a Agent> {

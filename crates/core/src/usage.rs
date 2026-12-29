@@ -269,11 +269,72 @@ pub fn t3(json: &str) -> Option<Plan> {
     })
 }
 
+/// What `agy usage --json` prints: one plan per model group (each with 5-hour and weekly buckets).
+pub fn antigravity(json: &str, seen: i64) -> Vec<Plan> {
+    let Ok(v) = serde_json::from_str::<Value>(json) else { return vec![] };
+    if v.get("status").and_then(Value::as_str).is_some_and(|s| !s.eq_ignore_ascii_case("SUCCESS")) {
+        return vec![];
+    }
+    let Some(groups) = v.pointer("/command/data/groups").and_then(Value::as_array) else { return vec![] };
+    let mut out = vec![];
+    for g in groups {
+        let Some(name) = g.get("name").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()) else { continue };
+        let Some(buckets) = g.get("buckets").and_then(Value::as_array) else { continue };
+        let mut raw = vec![];
+        for b in buckets {
+            let Some(rem) = num(b, &["remaining_fraction", "remainingFraction"]) else { continue };
+            let used = ((1.0 - rem) * 100.0).clamp(0.0, 100.0) as f32;
+            let resets_at = b.get("reset_time").or_else(|| b.get("resetTime")).and_then(moment).unwrap_or(0);
+            let length = match b.get("window").and_then(Value::as_str).unwrap_or_default() {
+                "5h" | "5hr" | "five_hour" => 5 * 3600,
+                "daily" | "24h" | "1d" => DAY,
+                "weekly" | "7d" | "seven_day" => 7 * DAY,
+                "monthly" | "30d" => 30 * DAY,
+                _ => 0,
+            };
+            let bname = b.get("name").and_then(Value::as_str).unwrap_or_default().to_string();
+            raw.push((length, bname, used, resets_at));
+        }
+        if raw.is_empty() {
+            continue;
+        }
+        raw.sort_by_key(|(len, ..)| if *len == 0 { i64::MAX } else { *len });
+        let mut windows = Vec::with_capacity(raw.len());
+        for (idx, (length, bname, used, resets_at)) in raw.iter().enumerate() {
+            let dup = *length != 0 && raw.iter().enumerate().any(|(j, (l, ..))| j != idx && l == length);
+            let label = if *length == 0 || dup { bname.clone() } else { String::new() };
+            windows.push(Window { label, used: *used, resets_at: *resets_at, length: *length });
+        }
+        let slug: String = name
+            .to_lowercase()
+            .chars()
+            .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+            .collect::<String>()
+            .split('-')
+            .filter(|s| !s.is_empty())
+            .collect::<Vec<_>>()
+            .join("-");
+        out.push(Plan {
+            id: format!("antigravity:{slug}"),
+            name: name.to_string(),
+            maker: "Antigravity".into(),
+            windows,
+            seen,
+            spare: 0,
+        });
+    }
+    out
+}
+
 /// Numbers somebody writes down for us: one account, a list of them, or `{"accounts": […]}`.
 /// `{"name": "…", "windows": [{"label": "…", "used": 42, "of": 100, "resets_at": …, "minutes": 10080}]}`
 pub fn own(json: &str, from: &str, seen: i64) -> Vec<Plan> {
     if let Some(p) = t3(json) {
         return vec![p];
+    }
+    let agy = antigravity(json, seen);
+    if !agy.is_empty() {
+        return agy;
     }
     let Ok(v) = serde_json::from_str::<Value>(json) else { return vec![] };
     let list = match v.get("accounts").unwrap_or(&v) {
@@ -440,6 +501,30 @@ mod tests {
         assert_eq!(plan.windows, [win(91.0, 0, 18000), win(53.0, 900, 7 * DAY)]);
         assert_eq!(plan.windows[0].current(1000).used, 91.0);
         assert_eq!(plan.windows[0].runs_out(100), None);
+    }
+    #[test]
+    fn reads_antigravity_cli_usage() {
+        let j = r#"{"status":"SUCCESS","command":{"name":"usage","data":{"groups":[
+            {"name":"Gemini Models","buckets":[
+                {"id":"gemini-weekly","name":"Weekly Limit Remaining","window":"weekly","remaining_fraction":0.97,"reset_time":"2027-01-01T13:54:54Z"},
+                {"id":"gemini-5h","name":"Five Hour Limit Remaining","window":"5h","remaining_fraction":0.93,"reset_time":"2026-12-29T19:50:39Z"}
+            ]},
+            {"name":"Claude and GPT models","buckets":[
+                {"id":"3p-weekly","name":"Weekly Limit Remaining","window":"weekly","remaining_fraction":1},
+                {"id":"3p-5h","name":"Five Hour Limit Remaining","window":"5h","remaining_fraction":1}
+            ]}
+        ]}}}"#;
+        let plans = antigravity(j, 123);
+        assert_eq!(plans.len(), 2);
+        assert_eq!((plans[0].id.as_str(), plans[0].name.as_str(), plans[0].maker.as_str()), ("antigravity:gemini-models", "Gemini Models", "Antigravity"));
+        assert_eq!(plans[0].windows.len(), 2);
+        assert_eq!(plans[0].windows[0].length, 5 * 3600);
+        assert!((plans[0].windows[0].used - 7.0).abs() < 0.01);
+        assert_eq!(plans[0].windows[1].length, 7 * DAY);
+        assert!((plans[0].windows[1].used - 3.0).abs() < 0.01);
+        assert_eq!(plans[1].id, "antigravity:claude-and-gpt-models");
+        assert_eq!(plans[1].windows[0].used, 0.0);
+        assert!(antigravity(r#"{"status":"ERROR"}"#, 0).is_empty());
     }
     #[test]
     fn says_it_once() {

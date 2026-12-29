@@ -15,7 +15,13 @@ macro_rules! choice {
     };
 }
 
-choice!(Edge { Bottom, Top });
+choice!(Edge { Bottom, Top, Left, Right });
+
+impl Edge {
+    pub fn vertical(self) -> bool {
+        matches!(self, Edge::Left | Edge::Right)
+    }
+}
 choice!(
     /// Which open apps the bar of a screen shows, when there is one on every screen. `MainAndOwn`: all of them on the
     /// main one, elsewhere those with a window there. `Own`: on each those with a window there; pins stay on the main one.
@@ -99,12 +105,16 @@ pub enum Island {
     Cpu,
     Disk,
     Network,
+    Gpu,
+    Telemetry,
+    Countdown,
     Ai,
     Github,
     ScreenTime,
     Wallpaper,
     Tray,
     ShowDesktop,
+    ReserveSpace,
 }
 
 impl Island {
@@ -116,12 +126,16 @@ impl Island {
         Island::Cpu,
         Island::Disk,
         Island::Network,
+        Island::Gpu,
+        Island::Telemetry,
+        Island::Countdown,
         Island::Ai,
         Island::Github,
         Island::ScreenTime,
         Island::Wallpaper,
         Island::Tray,
         Island::ShowDesktop,
+        Island::ReserveSpace,
     ];
     /// The pill and the apps are the bar itself; the rest can be switched off.
     pub fn fixed(self) -> bool {
@@ -277,11 +291,37 @@ pub struct Games {
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Countdown {
+    pub title: String,
+    /// Local date/time: `YYYY-MM-DD` or `YYYY-MM-DD HH:MM`.
+    pub target: String,
+}
+impl Countdown {
+    /// Target timestamp in local seconds since 1970-01-01.
+    pub fn at(&self) -> Option<i64> {
+        let s = self.target.trim();
+        let d = crate::date::Date::parse(s.get(..10)?)?;
+        let mut t = d.days() * crate::date::DAY;
+        if s.len() >= 16 {
+            let h = s.get(11..13)?.parse::<i64>().ok()?;
+            let m = s.get(14..16)?.parse::<i64>().ok()?;
+            t += h * 3600 + m * 60;
+        }
+        Some(t)
+    }
+    /// Seconds remaining until the target (0 once passed).
+    pub fn left(&self, now_local: i64) -> Option<i64> {
+        Some((self.at()? - now_local).max(0))
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Feeds {
     pub github: String,
     pub calendars: Vec<String>,
     pub clipboard: bool,
+    pub countdowns: Vec<Countdown>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -292,6 +332,8 @@ pub struct Ai {
     /// Read what the Claude app and Claude Code tell.
     pub claude: bool,
     pub codex: bool,
+    /// Read quotas from the Antigravity CLI (`agy usage --json`).
+    pub antigravity: bool,
     /// Files and https addresses with numbers of one's own.
     pub sources: Vec<String>,
     pub number: Number,
@@ -386,13 +428,13 @@ impl Default for Games {
 }
 impl Default for Feeds {
     fn default() -> Self {
-        Self { github: String::new(), calendars: vec![], clipboard: true }
+        Self { github: String::new(), calendars: vec![], clipboard: true, countdowns: vec![] }
     }
 }
 
 impl Default for Ai {
     fn default() -> Self {
-        Self { t3: true, claude: true, codex: true, sources: vec![], number: Number::Fullest, count: Count::Left, detail: Detail::Rings, warn: true, accounts: BTreeMap::new() }
+        Self { t3: true, claude: true, codex: true, antigravity: true, sources: vec![], number: Number::Fullest, count: Count::Left, detail: Detail::Rings, warn: true, accounts: BTreeMap::new() }
     }
 }
 impl Ai {
@@ -501,6 +543,10 @@ mod tests {
         assert!(!c.bar.order.contains(&Island::ShowDesktop));
         c.bar.order.push(Island::ShowDesktop);
         assert_eq!(Config::parse(&toml::to_string_pretty(&c).unwrap()), c);
+        for edge in [Edge::Bottom, Edge::Top, Edge::Left, Edge::Right] {
+            c.bar.edge = edge;
+            assert_eq!(Config::parse(&toml::to_string_pretty(&c).unwrap()).bar.edge, edge);
+        }
     }
 
     #[test]
