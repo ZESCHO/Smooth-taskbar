@@ -932,18 +932,20 @@ impl App {
                     Some(What::Widget(i)) => Some(*i),
                     _ => None,
                 };
+                let telemetry = self.shows(|i| i == Island::Telemetry);
+                let tel_widget = widget == Some(Island::Telemetry);
                 let (disk, gpu) = (self.shows(|i| i == Island::Disk), self.shows(|i| i == Island::Gpu));
                 let (disks, card) = (widget == Some(Island::Disk), widget == Some(Island::Gpu));
                 let ask = stats::Ask {
-                    disks: disks || disk,
-                    disk_activity: disks || disk && self.st.cfg.bar.disk == DiskShows::Activity,
+                    disks: disks || disk || telemetry || tel_widget,
+                    disk_activity: disks || telemetry || tel_widget || disk && self.st.cfg.bar.disk == DiskShows::Activity,
                     adapter: self.st.cfg.bar.adapter.clone(),
-                    gpu: card || gpu,
+                    gpu: card || gpu || telemetry || tel_widget,
                     card: self.st.cfg.bar.card.clone(),
-                    celsius: card || gpu && self.st.cfg.bar.gpu == GpuShows::Temperature,
+                    celsius: card || telemetry || tel_widget || gpu && self.st.cfg.bar.gpu == GpuShows::Temperature,
                     top: match widget {
                         Some(Island::Memory) => Some(stats::By::Memory),
-                        Some(Island::Cpu) => Some(stats::By::Cpu),
+                        Some(Island::Cpu | Island::Telemetry) => Some(stats::By::Cpu),
                         Some(Island::Gpu) => Some(stats::By::Gpu),
                         _ => None,
                     }
@@ -3298,6 +3300,7 @@ impl App {
             Maker::T3 => vec![os::agents::root().and_then(|r| os::agents::stamp(&r))],
             Maker::Copilot => os::copilot::stamp(&of.files),
             Maker::OpenCode => vec![os::opencode::database().and_then(|f| os::opencode::stamp(&f))],
+            Maker::Antigravity => vec![jobs::agent_status_stamp()],
         };
         if at != of.at || of.looked.is_none_or(|t| by != Maker::T3 && t.elapsed() > AGAIN) {
             (of.at, of.looked) = (at, Some(Instant::now()));
@@ -3607,7 +3610,7 @@ impl App {
             self.later(Tick::Stats, 0);
         }
         let shows = |c: &Config, i| c.bar.zone(i).map(|_| (c.bar.disk, c.bar.gpu, c.bar.card.clone()));
-        if [Island::Disk, Island::Gpu].into_iter().any(|i| shows(&now, i).is_some() && shows(&now, i) != shows(&was, i)) {
+        if [Island::Disk, Island::Gpu, Island::Telemetry].into_iter().any(|i| shows(&now, i).is_some() && shows(&now, i) != shows(&was, i)) {
             self.looks = 0;
             self.later(Tick::Stats, 0);
         }

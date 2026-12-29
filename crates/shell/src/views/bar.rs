@@ -147,6 +147,7 @@ pub fn draw(ui: &mut Ui, i: Island) {
         s.tip = match i {
             // A number alone says neither which limit it is nor whether that much is used or left.
             Island::Ai => Some(s.detail.clone()).filter(|d| !d.is_empty()),
+            Island::Countdown => Some(s.detail.clone()).filter(|d| !d.is_empty()),
             Island::ShowDesktop => Some(s.label.clone()),
             // What was left out, and which number it is.
             i if i.meter() && (upright || st.cfg.bar.meters != Meters::Full) => Some(format!("{} · {}", s.label, s.detail)),
@@ -161,9 +162,17 @@ pub fn draw(ui: &mut Ui, i: Island) {
 }
 
 /// The meters, which need no new picture while what they say stays the same.
-pub fn meters(st: &State) -> [(u32, String); 5] {
+pub fn meters(st: &State) -> [(u32, String); 6] {
     use super::topic::*;
-    [(MEMORY, Island::Memory), (CPU, Island::Cpu), (GPU, Island::Gpu), (DISKS, Island::Disk), (TRAFFIC, Island::Network)].map(|(t, i)| (t, detail(st, i, 0)))
+    [
+        (MEMORY, Island::Memory),
+        (CPU, Island::Cpu),
+        (GPU, Island::Gpu),
+        (DISKS, Island::Disk),
+        (TRAFFIC, Island::Network),
+        (STATS, Island::Telemetry),
+    ]
+    .map(|(t, i)| (t, detail(st, i, 0)))
 }
 /// Those with a curve. It moves on even then.
 pub fn curves(st: &State) -> u32 {
@@ -215,6 +224,24 @@ fn detail(st: &State, i: Island, monitor: isize) -> String {
                 }
         }),
         Island::Network => format!("{} {}{}{} {}", tr("Download"), speed(&st.cfg.bar, s.down), comma(), tr("Upload"), speed(&st.cfg.bar, s.up)),
+        Island::Telemetry => {
+            let mem = if s.mem_total > 0 { percent(part(s.mem_used, s.mem_total)) } else { String::new() };
+            match s.gpus.first() {
+                Some(g) => {
+                    let temp = g.celsius.map(|t| format!(" {}", temperature(st, t))).unwrap_or_default();
+                    format!("CPU {} · GPU {}{} · RAM {}", percent(s.cpu), percent(g.load), temp, mem)
+                }
+                None => format!("CPU {} · RAM {}", percent(s.cpu), mem),
+            }
+        }
+        Island::Countdown => next_countdown(st)
+            .map(|(cd, left)| format!("{} · {}", cd.title, countdown_full(left)))
+            .unwrap_or_else(|| "Countdown".into()),
+        Island::ReserveSpace => match reserve_arrow(st).1 {
+            2 => "Docked — Click: Overlay · Right-click: Auto-hide".into(),
+            1 => "Overlay — Click: Dock · Right-click: Auto-hide".into(),
+            _ => "Auto-hide — Click: Dock · Right-click: Disable".into(),
+        },
         Island::Ai => {
             let all: Vec<_> = on_bar(st)
                 .flat_map(|(p, all)| {
@@ -255,12 +282,14 @@ fn whole(st: &State, i: Island, monitor: isize) -> Option<(String, Act)> {
         Island::Gpu => w("Graphics card"),
         Island::Disk => w("Disks"),
         Island::Network => w("Network"),
+        Island::Telemetry => Some(("System".into(), Act::Toggle(What::Widget(i)))),
+        Island::Countdown => Some(("Countdown".into(), Act::Toggle(What::Widget(i)))),
         Island::Ai => w("AI limits"),
         Island::Github => w("GitHub"),
         Island::ScreenTime => w("Screen time"),
         Island::Wallpaper => w("Wallpaper"),
         Island::ShowDesktop => Some((super::settings::island_name(i).into(), Act::ShowDesktop)),
-        Island::Status | Island::Apps | Island::Tray | Island::Desktops => None,
+        Island::Status | Island::Apps | Island::Tray | Island::Desktops | Island::ReserveSpace => None,
     }
 }
 
@@ -283,6 +312,69 @@ pub fn part(used: u64, total: u64) -> f32 {
 }
 pub fn percent(v: f32) -> String {
     smooth_core::i18n::percent((v.clamp(0.0, 1.0) * 100.0).round() as u32)
+}
+
+fn reserve_arrow(st: &State) -> (char, u8) {
+    if st.cfg.bar.hide != smooth_core::config::Hide::Never {
+        return (g::HIDE, 0);
+    }
+    let on = st.cfg.bar.reserve_space;
+    let glyph = match (edge(st), on) {
+        (Edge::Right, true) | (Edge::Left, false) => g::RIGHT,
+        (Edge::Left, true) | (Edge::Right, false) => g::LEFT,
+        (Edge::Bottom, true) | (Edge::Top, false) => g::DOWN,
+        (Edge::Top, true) | (Edge::Bottom, false) => g::UP,
+    };
+    (glyph, if on { 2 } else { 1 })
+}
+
+pub fn next_countdown(st: &State) -> Option<(&smooth_core::config::Countdown, i64)> {
+    let mut best: Option<(&smooth_core::config::Countdown, i64)> = None;
+    for cd in &st.cfg.feeds.countdowns {
+        let Some(left) = cd.left(st.now) else { continue };
+        let replace = match best {
+            None => true,
+            Some((_, cur)) if cur == 0 && left > 0 => true,
+            Some((_, cur)) if left > 0 && left < cur => true,
+            _ => false,
+        };
+        if replace {
+            best = Some((cd, left));
+        }
+    }
+    best
+}
+
+pub fn countdown_full(secs: i64) -> String {
+    if secs <= 0 {
+        return "Done".into();
+    }
+    let days = secs / smooth_core::date::DAY;
+    let hours = (secs % smooth_core::date::DAY) / 3600;
+    let mins = (secs % 3600) / 60;
+    if days > 0 {
+        format!("{days}d {hours}h")
+    } else if hours > 0 {
+        format!("{hours}h {mins}m")
+    } else {
+        format!("{}m", mins.max(1))
+    }
+}
+
+fn countdown_compact(secs: i64) -> String {
+    if secs <= 0 {
+        return "0m".into();
+    }
+    let days = secs / smooth_core::date::DAY;
+    let hours = (secs % smooth_core::date::DAY) / 3600;
+    let mins = (secs % 3600) / 60;
+    if days > 0 {
+        format!("{days}d")
+    } else if hours > 0 {
+        format!("{hours}h")
+    } else {
+        format!("{}m", mins.max(1))
+    }
 }
 pub fn load_color(c: &Palette, v: f32) -> Color {
     if v > 0.92 {
@@ -629,6 +721,60 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
         Island::Tray => return tray(f, st, ctx),
         Island::Desktops => return desks(f, st),
         Island::ShowDesktop => return f.add(H, |ui, r| ui.p.icon(g::SCREEN, r, 18.0, c.text)),
+        Island::ReserveSpace => {
+            let (gl, mode) = reserve_arrow(st);
+            let col = match mode {
+                2 => c.accent,
+                1 => c.text,
+                _ => c.dim,
+            };
+            let tip = detail(st, Island::ReserveSpace, ctx.monitor);
+            return f.add(H, |ui, r| {
+                let s = ui.spot(
+                    r,
+                    "Dock / Overlay",
+                    16.0,
+                    Act::Set(std::rc::Rc::new(|cfg| {
+                        if cfg.bar.hide != smooth_core::config::Hide::Never {
+                            cfg.bar.hide = smooth_core::config::Hide::Never;
+                            cfg.bar.reserve_space = true;
+                        } else {
+                            cfg.bar.reserve_space ^= true;
+                        }
+                    })),
+                );
+                s.alt = Act::Set(std::rc::Rc::new(|cfg| {
+                    cfg.bar.hide = if cfg.bar.hide == smooth_core::config::Hide::Never {
+                        smooth_core::config::Hide::Covered
+                    } else {
+                        smooth_core::config::Hide::Never
+                    };
+                }));
+                s.tip = Some(tip);
+                ui.p.icon(gl, r, 16.0, col);
+            });
+        }
+        Island::Countdown => {
+            let text = match next_countdown(st) {
+                Some((_, left)) if f.down => countdown_compact(left),
+                Some((_, left)) => countdown_full(left),
+                None => "--".into(),
+            };
+            if f.down {
+                f.gap(8.0);
+                f.icon(g::TIMER, 14.0, c.accent);
+                f.step(3.0);
+                f.text(&text, 11.5, 600, c.text);
+                f.gap(8.0);
+            } else {
+                f.gap(11.0);
+                f.icon(g::TIMER, 14.0, c.accent);
+                f.gap(6.0);
+                f.text(&text, 12.5, 600, c.text);
+                f.gap(11.0);
+            }
+            return;
+        }
         Island::Status => {
             f.gap(6.0);
             let chunk = |f: &mut Flow, label: &str, detail: String, tip: Option<String>, act: Act, draw: &mut dyn FnMut(&mut Flow)| {
@@ -690,7 +836,7 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
                             (Symbol::Network, _) => f.icon(net_glyph(st), 15.0, if st.net.online { c.text } else { c.dim }),
                             (Symbol::Sound, _) => f.icon(volume_glyph(st), 15.0, if st.sound.muted { c.dim } else { c.text }),
                             (Symbol::Battery, Some(b)) => {
-                                f.icon(battery_glyph(b), 17.0, battery_color(b, &c, c.text));
+                                f.icon(battery_glyph(b), if b.plugged { 20.0 } else { 18.0 }, battery_color(b, &c, c.text));
                                 let low = b.percent <= Status::LOW && !b.plugged;
                                 let number = match st.cfg.status.battery_percent {
                                     Percentage::Always => true,
@@ -824,6 +970,72 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
                 f.gap(4.0);
                 f.sized(&speed(&st.cfg.bar, v), &wide_speed(&st.cfg.bar), 12.5, 400, c.text);
                 f.gap(if glyph == '↓' { 8.0 } else { 0.0 });
+            }
+        }
+        Island::Telemetry => {
+            let cpu = st.stats.cpu;
+            let mem = part(st.stats.mem_used, st.stats.mem_total);
+            let gpu_opt = st.stats.gpus.first();
+            if f.down {
+                f.icon(g::CPU, 13.0, load_color(&c, cpu));
+                f.step(2.0);
+                f.sized(&percent(cpu), &percent(1.0), 11.5, 600, c.text);
+                if let Some(g) = gpu_opt {
+                    f.gap(5.0);
+                    f.add(13.0, |ui, r| sign(ui, CARD, r, 12.0, load_color(&c, g.load)));
+                    f.step(2.0);
+                    f.sized(&percent(g.load), &percent(1.0), 11.5, 600, c.text);
+                    if let Some(t) = g.celsius {
+                        f.step(1.0);
+                        f.sized(&temperature(st, t), &temperature(st, 88.0), 10.5, 400, c.dim);
+                    }
+                }
+                f.gap(5.0);
+                f.icon(g::MEMORY, 13.0, load_color(&c, mem));
+                f.step(2.0);
+                f.sized(&percent(mem), &percent(1.0), 11.5, 600, c.text);
+            } else {
+                match form {
+                    Meters::Full => {
+                        f.icon(g::CPU, 13.5, load_color(&c, cpu));
+                        f.gap(5.0);
+                        f.sized(&percent(cpu), &percent(1.0), 12.5, 600, c.text);
+                        if let Some(g) = gpu_opt {
+                            f.gap(10.0);
+                            f.add(14.0, |ui, r| sign(ui, CARD, r, 12.5, load_color(&c, g.load)));
+                            f.gap(5.0);
+                            f.sized(&percent(g.load), &percent(1.0), 12.5, 600, c.text);
+                            if let Some(t) = g.celsius {
+                                f.gap(4.0);
+                                f.sized(&temperature(st, t), &temperature(st, 88.0), 11.5, 400, c.dim);
+                            }
+                        }
+                        f.gap(10.0);
+                        f.icon(g::MEMORY, 13.5, load_color(&c, mem));
+                        f.gap(5.0);
+                        f.sized(&percent(mem), &percent(1.0), 12.5, 600, c.text);
+                    }
+                    Meters::Compact => {
+                        f.icon(g::CPU, 13.0, load_color(&c, cpu));
+                        f.gap(3.0);
+                        f.sized(&percent(cpu), &percent(1.0), 12.0, 600, c.text);
+                        if let Some(g) = gpu_opt {
+                            f.gap(6.0);
+                            f.sized(&percent(g.load), &percent(1.0), 12.0, 600, load_color(&c, g.load));
+                        }
+                        f.gap(6.0);
+                        f.sized(&percent(mem), &percent(1.0), 12.0, 600, load_color(&c, mem));
+                    }
+                    Meters::Number => {
+                        f.sized(&percent(cpu), &percent(1.0), 12.0, 600, c.text);
+                        if let Some(g) = gpu_opt {
+                            f.gap(4.0);
+                            f.sized(&percent(g.load), &percent(1.0), 12.0, 600, c.dim);
+                        }
+                        f.gap(4.0);
+                        f.sized(&percent(mem), &percent(1.0), 12.0, 600, c.dim);
+                    }
+                }
             }
         }
         Island::Ai => {
@@ -1769,7 +1981,8 @@ mod tests {
         st.stats.mem_used += 1 << 30;
         let now = meters(&st);
         assert_ne!(now[0], was[0]);
-        assert_eq!(now[1..], was[1..]);
+        assert_ne!(now[5], was[5]);
+        assert_eq!(now[1..5], was[1..5]);
     }
 
     #[test]

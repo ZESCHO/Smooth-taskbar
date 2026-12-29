@@ -220,6 +220,9 @@ pub enum Island {
     Gpu,
     Disk,
     Network,
+    Telemetry,
+    Countdown,
+    ReserveSpace,
     Ai,
     Github,
     ScreenTime,
@@ -239,6 +242,9 @@ impl Island {
         Island::Gpu,
         Island::Disk,
         Island::Network,
+        Island::Telemetry,
+        Island::Countdown,
+        Island::ReserveSpace,
         Island::Ai,
         Island::Github,
         Island::ScreenTime,
@@ -249,7 +255,7 @@ impl Island {
     ];
     /// Those that measure the computer.
     pub fn meter(self) -> bool {
-        matches!(self, Island::Memory | Island::Cpu | Island::Gpu | Island::Disk | Island::Network)
+        matches!(self, Island::Memory | Island::Cpu | Island::Gpu | Island::Disk | Island::Network | Island::Telemetry)
     }
     /// The pill, the apps and the clock are the bar itself; the rest can be switched off.
     pub fn fixed(self) -> bool {
@@ -1017,9 +1023,10 @@ pub struct Alerts {
     pub seconds: u32,
     /// Those of T3 Code.
     pub agents: Agents,
-    /// The sessions of GitHub Copilot, and those of OpenCode.
+    /// The sessions of GitHub Copilot, OpenCode, and Antigravity.
     pub copilot: Agents,
     pub opencode: Agents,
+    pub antigravity: Agents,
     /// Screenshots wait in the pill for a moment, to be dragged somewhere.
     pub shots: bool,
     /// So do files that were downloaded.
@@ -1036,6 +1043,31 @@ pub struct Games {
     pub exes: Vec<String>,
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Countdown {
+    pub title: String,
+    /// Local date/time: `YYYY-MM-DD` or `YYYY-MM-DD HH:MM`.
+    pub target: String,
+}
+impl Countdown {
+    /// Target timestamp in local seconds since 1970-01-01.
+    pub fn at(&self) -> Option<i64> {
+        let s = self.target.trim();
+        let d = crate::date::Date::parse(s.get(..10)?)?;
+        let mut t = d.days() * crate::date::DAY;
+        if s.len() >= 16 {
+            let h = s.get(11..13)?.parse::<i64>().ok()?;
+            let m = s.get(14..16)?.parse::<i64>().ok()?;
+            t += h * 3600 + m * 60;
+        }
+        Some(t)
+    }
+    /// Seconds remaining until the target (0 once passed).
+    pub fn left(&self, now_local: i64) -> Option<i64> {
+        Some((self.at()? - now_local).max(0))
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Feeds {
@@ -1048,6 +1080,7 @@ pub struct Feeds {
     pub forget_days: u32,
     /// How many texts and files are remembered; pictures are fewer, see `Stash::pictures`.
     pub remember: usize,
+    pub countdowns: Vec<Countdown>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -1058,6 +1091,8 @@ pub struct Ai {
     /// Read what the Claude app and Claude Code tell.
     pub claude: bool,
     pub codex: bool,
+    /// Read quotas from the Antigravity CLI (`agy usage --json`).
+    pub antigravity: bool,
     /// Ask Claude Code itself, which starts it for a moment. The same for Codex.
     pub ask_claude: bool,
     pub ask_codex: bool,
@@ -1268,6 +1303,7 @@ impl Alerts {
             Maker::T3 => self.agents,
             Maker::Copilot => self.copilot,
             Maker::OpenCode => self.opencode,
+            Maker::Antigravity => self.antigravity,
         }
     }
     pub fn any_agents(&self) -> bool {
@@ -1290,6 +1326,7 @@ impl Default for Alerts {
             agents: Agents::Off,
             copilot: Agents::Off,
             opencode: Agents::Off,
+            antigravity: Agents::All,
             shots: true,
             downloads: false,
             muted: vec![],
@@ -1304,7 +1341,7 @@ impl Default for Games {
 }
 impl Default for Feeds {
     fn default() -> Self {
-        Self { github: String::new(), calendars: vec![], clipboard: true, skip_secrets: true, forget_days: 0, remember: Stash::OTHERS }
+        Self { github: String::new(), calendars: vec![], clipboard: true, skip_secrets: true, forget_days: 0, remember: Stash::OTHERS, countdowns: vec![] }
     }
 }
 
@@ -1314,6 +1351,7 @@ impl Default for Ai {
             t3: true,
             claude: true,
             codex: true,
+            antigravity: true,
             ask_claude: false,
             ask_codex: false,
             orca: false,

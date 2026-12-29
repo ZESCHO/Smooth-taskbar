@@ -555,9 +555,6 @@ pub struct Hint {
     pub until: Instant,
 }
 
-/// How long paused music stays in the pill, where one can go on with it.
-const SILENCE: Duration = Duration::from_secs(300);
-
 /// What the pill is showing while closed; the first that applies.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Pill {
@@ -1341,17 +1338,19 @@ impl State {
         }
     }
     /// What it shows when nothing has just happened. That can last for hours.
+    /// In this fork, paused media stays in the pill until the player session closes
+    /// (unless a timer or an agent waiting for user input needs attention).
     pub fn pill_rest(&self) -> Pill {
         if self.timer.is_some() {
             Pill::Timer
-        } else if self.music().is_some_and(|t| t.playing || self.keys.is_some_and(|k| k.hold)) {
+        } else if self.busy_agents().iter().any(|a| a.phase.waits()) {
+            Pill::Agents
+        } else if self.music().is_some() {
             Pill::Media
         } else if let Some((start, title)) = self.next_event() {
             Pill::Next(start, title.into())
         } else if !self.busy_agents().is_empty() {
             Pill::Agents
-        } else if self.music().is_some() && self.gives_way().is_none_or(|t| t > Instant::now()) {
-            Pill::Media
         } else {
             Pill::Idle
         }
@@ -1372,9 +1371,9 @@ impl State {
             (was.playing != is.playing).then_some(Duration::from_millis(1500))
         }
     }
-    /// When silent music leaves the pill to what the user has chosen to see there. The greeting has always waited for its end.
+    /// In this fork, paused music stays in the pill until the player session closes.
     pub fn gives_way(&self) -> Option<Instant> {
-        self.silent.filter(|_| self.cfg.pill.at_rest != AtRest::Greeting).map(|t| t + SILENCE)
+        None
     }
     /// What the pill of an upright bar tells in full once, and then in short. `None`: nothing, or something that says so itself.
     pub fn pill_news(&self) -> Option<String> {
@@ -1774,7 +1773,8 @@ pub mod tests {
         let mut st = State::new(Config::default(), os::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: "en", accent: None });
         st.track = Some(track("player", false));
         st.events = vec![Event { title: "Dentist".into(), place: String::new(), start: st.now + 600, end: st.now + 1200, all_day: false, link: None }];
-        assert!(matches!(st.pill(0), Pill::Next(..)));
+        // Fork behavior: paused media stays visible until the session closes.
+        assert_eq!(st.pill(0), Pill::Media);
         st.keys = Some(Keys { monitor: 1, width: 200.0, hold: true });
         assert_eq!(st.pill(0), Pill::Media);
         st.track = None;
@@ -1786,9 +1786,10 @@ pub mod tests {
         st.track = Some(track("player", false));
         let ago = |s| Instant::now().checked_sub(Duration::from_secs(s));
         st.silent = ago(400);
+        // Fork behavior: paused media stays visible regardless of silence elapsed.
         assert_eq!(st.pill(0), Pill::Media);
         st.cfg.pill.at_rest = AtRest::Nothing;
-        assert!(st.pill_away(0));
+        assert!(!st.pill_away(0));
         st.silent = ago(20);
         assert_eq!((st.pill(0), st.pill_away(0)), (Pill::Media, false));
         st.track = None;

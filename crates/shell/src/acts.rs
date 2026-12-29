@@ -414,10 +414,27 @@ impl App {
                 if let Some(app) = shows {
                     self.act(Act::Url(smooth_platform::opencode::link(&app.name, &id)), at);
                 } else if let Some(a) = session {
-                    let (window, title) = (self.st.window(a).map(|w| w.hwnd), a.title.clone());
-                    match window {
-                        Some(h) => self.act(Act::Window(h), at),
-                        None => self.say(tr("Its window was not found"), &title),
+                    if a.by == Maker::Antigravity {
+                        let win = self.st.window(a).map(|w| w.hwnd).or_else(|| {
+                            let app_id = self.st.app_by(Maker::Antigravity).map(|app| app.id.clone());
+                            self.st.wins.iter().find(|w| {
+                                app_id.as_deref().is_some_and(|id| self.st.owner.get(&w.hwnd).map(String::as_str) == Some(id))
+                                    || w.exe.to_ascii_lowercase().contains("antigravity")
+                            }).map(|w| w.hwnd)
+                        });
+                        if let Some(h) = win {
+                            self.act(Act::Window(h), at);
+                        } else if let Some(app) = self.st.app_by(Maker::Antigravity).map(|x| x.id.clone()) {
+                            self.act(Act::App(app), at);
+                        } else {
+                            self.say(tr("Its window was not found"), &a.title.clone());
+                        }
+                    } else {
+                        let (window, title) = (self.st.window(a).map(|w| w.hwnd), a.title.clone());
+                        match window {
+                            Some(h) => self.act(Act::Window(h), at),
+                            None => self.say(tr("Its window was not found"), &title),
+                        }
                     }
                 } else if let Some(link) = smooth_platform::agents::root().and_then(|r| smooth_platform::agents::link(&r, &id)) {
                     self.act(Act::Url(link), at);

@@ -240,6 +240,100 @@ pub fn contributions(html: &str) -> Vec<(Date, u8, u32)> {
     out
 }
 
+fn iso_utc(s: &str) -> Option<i64> {
+    let day = Date::parse(s.get(..10)?)?;
+    let mut t = day.days() * crate::date::DAY;
+    if s.len() >= 19 {
+        let h = s.get(11..13)?.parse::<i64>().ok()?;
+        let m = s.get(14..16)?.parse::<i64>().ok()?;
+        let sec = s.get(17..19)?.parse::<i64>().ok()?;
+        t += h * 3600 + m * 60 + sec;
+    }
+    Some(t)
+}
+
+/// Authenticated GitHub GraphQL contributions for `user`, merging private repo commits even when
+/// "Include private contributions on my profile" is off on GitHub.
+pub fn contributions_graphql(json: &str, user: &str, to_local: impl Fn(i64) -> i64) -> Option<Vec<(Date, u8, u32)>> {
+    let v: Value = serde_json::from_str(json).ok()?;
+    let viewer = v.pointer("/data/viewer")?;
+    let login = viewer.get("login").and_then(Value::as_str)?;
+    if !login.eq_ignore_ascii_case(user) {
+        return None;
+    }
+    let cc = viewer.get("contributionsCollection")?;
+    let calendar_has_private = cc.get("restrictedContributionsCount").and_then(Value::as_u64).unwrap_or(0) > 0
+        || cc
+            .get("commitContributionsByRepository")
+            .and_then(Value::as_array)
+            .is_some_and(|list| list.iter().any(|r| r.pointer("/repository/isPrivate").and_then(Value::as_bool) == Some(true)));
+
+    let mut days = std::collections::BTreeMap::<Date, u32>::new();
+    for week in cc.pointer("/contributionCalendar/weeks").and_then(Value::as_array).into_iter().flatten() {
+        for day in week.get("contributionDays").and_then(Value::as_array).into_iter().flatten() {
+            let Some(date) = day.get("date").and_then(Value::as_str).and_then(Date::parse) else { continue };
+            let count = day.get("contributionCount").and_then(Value::as_u64).unwrap_or(0) as u32;
+            days.insert(date, count);
+        }
+    }
+    if days.is_empty() {
+        return None;
+    }
+
+    let mut priv_counts = std::collections::BTreeMap::<Date, u32>::new();
+    for repo in viewer.pointer("/repositories/nodes").and_then(Value::as_array).into_iter().flatten() {
+        if repo.get("isPrivate").and_then(Value::as_bool) != Some(true) {
+            continue;
+        }
+        let commits = repo.pointer("/defaultBranchRef/target/history/nodes").and_then(Value::as_array);
+        for c in commits.into_iter().flatten() {
+            let author = c.pointer("/author/user/login").and_then(Value::as_str).unwrap_or("");
+            if !author.eq_ignore_ascii_case(login) {
+                continue;
+            }
+            if let Some(ts) = c.get("committedDate").and_then(Value::as_str).and_then(iso_utc) {
+                let d = Date::of(to_local(ts));
+                *priv_counts.entry(d).or_insert(0) += 1;
+            }
+        }
+    }
+
+    for (d, n) in priv_counts {
+        if !days.contains_key(&d) {
+            continue;
+        }
+        let e = days.entry(d).or_insert(0);
+        if calendar_has_private {
+            *e = (*e).max(n);
+        } else {
+            *e += n;
+        }
+    }
+
+    let max = days.values().copied().max().unwrap_or(1).max(1) as f32;
+    let out = days
+        .into_iter()
+        .map(|(d, n)| {
+            let level = if n == 0 {
+                0
+            } else {
+                let r = n as f32 / max;
+                if r <= 0.25 {
+                    1
+                } else if r <= 0.5 {
+                    2
+                } else if r <= 0.75 {
+                    3
+                } else {
+                    4
+                }
+            };
+            (d, level, n)
+        })
+        .collect();
+    Some(out)
+}
+
 /// `"key" "value"` pairs anywhere in a Valve KeyValues file. Quotes and backslashes in them come with a backslash.
 pub fn vdf(text: &str, key: &str) -> Vec<String> {
     text.lines()
@@ -413,6 +507,16 @@ mod tests {
         let h = r#"<td data-date="2026-12-24" id="d-0-1" data-level="3" role="x"></td><td data-date="2026-12-23" id="d-0-0" data-level="0"></td>
           <tool-tip id="t1" for="d-0-1" x>13 contributions on December 24th.</tool-tip><tool-tip for="d-0-0">No contributions on December 23rd.</tool-tip>"#;
         assert_eq!(contributions(h), [(Date::new(2026, 12, 23), 0, 0), (Date::new(2026, 12, 24), 3, 13)]);
+    }
+    #[test]
+    fn reads_contributions_graphql() {
+        let j = r#"{"data":{"viewer":{"login":"ZESCHO","contributionsCollection":{"restrictedContributionsCount":0,"commitContributionsByRepository":[],"contributionCalendar":{"weeks":[{"contributionDays":[{"date":"2026-12-05","contributionCount":0},{"date":"2026-12-06","contributionCount":1}]}]}},"repositories":{"nodes":[{"isPrivate":true,"defaultBranchRef":{"target":{"history":{"nodes":[{"committedDate":"2026-12-05T20:00:00Z","author":{"user":{"login":"ZESCHO"}}},{"committedDate":"2026-12-06T14:00:00Z","author":{"user":{"login":"ZESCHO"}}},{"committedDate":"2026-12-06T15:00:00Z","author":{"user":{"login":"someone-else"}}}]}}}}]}}}}"#;
+        let v = contributions_graphql(j, "zescho", |t| t + 5 * 3600 + 1800).unwrap();
+        assert_eq!(v, [(Date::new(2026, 12, 5), 0, 0), (Date::new(2026, 12, 6), 4, 3)]);
+        assert_eq!(contributions_graphql(j, "other", |t| t), None);
+        let already = j.replace("\"restrictedContributionsCount\":0", "\"restrictedContributionsCount\":2");
+        let v2 = contributions_graphql(&already, "ZESCHO", |t| t).unwrap();
+        assert_eq!(v2, [(Date::new(2026, 12, 5), 4, 1), (Date::new(2026, 12, 6), 4, 1)]);
     }
     #[test]
     fn steam_names_may_have_quotes() {

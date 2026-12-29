@@ -527,13 +527,44 @@ pub fn calendars(link: &Link, urls: Vec<String>) {
 fn hash(s: &str) -> u64 {
     s.bytes().fold(0xcbf2_9ce4_8422_2325, |h, b| (h ^ b as u64).wrapping_mul(0x100_0000_01b3))
 }
+fn gh_bin() -> Option<PathBuf> {
+    let default = PathBuf::from(r"C:\Program Files\GitHub CLI\gh.exe");
+    if default.is_file() {
+        return Some(default);
+    }
+    let path = std::env::var_os("PATH")?;
+    std::env::split_paths(&path).map(|d| d.join("gh.exe")).find(|p| p.is_file())
+}
+fn github_private(user: &str) -> Option<Vec<(Date, u8, u32)>> {
+    use std::os::windows::process::CommandExt;
+    use windows::Win32::System::Threading::CREATE_NO_WINDOW;
+    let bin = gh_bin()?;
+    let start = Date::of(os::util::now()).add(-370);
+    let since = format!("{:04}-{:02}-{:02}T00:00:00Z", start.y, start.m, start.d);
+    const QUERY: &str = "query($since: GitTimestamp!) { viewer { login contributionsCollection { restrictedContributionsCount commitContributionsByRepository(maxRepositories: 100) { repository { isPrivate } } contributionCalendar { weeks { contributionDays { date contributionCount } } } } repositories(first: 100, privacy: PRIVATE, affiliations: [OWNER, COLLABORATOR, ORGANIZATION_MEMBER], orderBy: {field: PUSHED_AT, direction: DESC}) { nodes { isPrivate defaultBranchRef { target { ... on Commit { history(first: 100, since: $since) { nodes { committedDate author { user { login } } } } } } } } } } }";
+    let out = std::process::Command::new(&bin)
+        .args(["api", "graphql", "-f", &format!("query={QUERY}"), "-f", &format!("since={since}")])
+        .creation_flags(CREATE_NO_WINDOW.0)
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let json = String::from_utf8_lossy(&out.stdout);
+    feeds::contributions_graphql(&json, user, to_local).filter(|v| !v.is_empty())
+}
 pub fn github(link: &Link, user: &str) {
     if user.is_empty() || !user.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {
         return;
     }
+    let user = user.to_string();
     let url = format!("https://github.com/users/{user}/contributions");
     let (link, turn) = (link.clone(), GITHUB.next());
     thread("github", move || {
+        if let Some(days) = github_private(&user) {
+            link.send(Msg::Github(turn, days));
+            return;
+        }
         if let Ok(t) = os::web::get(&url) {
             link.send(Msg::Github(turn, feeds::contributions(&t)));
         }
@@ -556,6 +587,8 @@ pub struct Found {
     pub t3: Option<usize>,
     /// The same for Orca.
     pub orca: Option<usize>,
+    /// Accounts from the Antigravity CLI; `None` when `agy.exe` is not on this PC.
+    pub antigravity: Option<usize>,
     /// The Claude app writes its limits down here.
     pub claude: bool,
     /// Accounts in each source of one's own.
@@ -567,6 +600,72 @@ pub struct Found {
     pub asked: [Outcome; 2],
 }
 
+pub fn agent_status_file() -> PathBuf {
+    data_dir().join("agent-status.json")
+}
+pub fn agent_status_stamp() -> Option<(u64, std::time::SystemTime)> {
+    let m = agent_status_file().metadata().ok()?;
+    Some((m.len(), m.modified().ok()?))
+}
+fn antigravity_cache() -> PathBuf {
+    data_dir().join("antigravity.json")
+}
+fn antigravity_bin() -> Option<PathBuf> {
+    if let Some(local) = std::env::var_os("LOCALAPPDATA") {
+        let p = PathBuf::from(local).join(r"agy\bin\agy.exe");
+        if p.is_file() {
+            return Some(p);
+        }
+    }
+    let path = std::env::var_os("PATH")?;
+    std::env::split_paths(&path).map(|d| d.join("agy.exe")).find(|p| p.is_file())
+}
+fn antigravity_disk() -> Vec<Plan> {
+    let f = antigravity_cache();
+    std::fs::read_to_string(&f)
+        .ok()
+        .map(|t| usage::own(&t, "antigravity", age(&f).unwrap_or_else(os::util::now)))
+        .unwrap_or_default()
+}
+fn refresh_antigravity(bin: &Path) -> bool {
+    use std::os::windows::process::CommandExt;
+    use windows::Win32::System::Threading::CREATE_NO_WINDOW;
+    static LAST: Mutex<Option<Instant>> = Mutex::new(None);
+    static BUSY: AtomicBool = AtomicBool::new(false);
+    {
+        let last = LAST.lock().unwrap();
+        if last.is_some_and(|t| t.elapsed().as_secs() < 120) {
+            return false;
+        }
+    }
+    if BUSY.swap(true, SeqCst) {
+        return false;
+    }
+    let prev = antigravity_disk();
+    let out = std::process::Command::new(bin)
+        .args(["usage", "--json"])
+        .creation_flags(CREATE_NO_WINDOW.0)
+        .output();
+    let now = os::util::now();
+    let changed = out
+        .ok()
+        .filter(|o| o.status.success())
+        .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
+        .and_then(|text| {
+            let parsed = usage::own(&text, "antigravity", now);
+            if parsed.is_empty() {
+                None
+            } else {
+                let _ = smooth_core::store::write_atomic(&antigravity_cache(), text.as_bytes());
+                Some(parsed != prev)
+            }
+        })
+        .unwrap_or(false);
+    *LAST.lock().unwrap() = Some(Instant::now());
+    BUSY.store(false, SeqCst);
+    changed
+}
+
 pub fn agents(link: &Link, by: Maker) {
     let link = link.clone();
     thread("agents", move || {
@@ -574,6 +673,10 @@ pub fn agents(link: &Link, by: Maker) {
             Maker::T3 => (os::agents::root().and_then(|r| os::agents::read(&r)).map(|r| smooth_core::agents::agents(&r, by)), vec![]),
             Maker::OpenCode => (os::opencode::database().and_then(|f| os::opencode::read(&f)).map(|r| smooth_core::agents::agents(&r, by)), vec![]),
             Maker::Copilot => os::copilot::root().map(|r| os::copilot::read(&r)).map_or((None, vec![]), |(all, files)| (Some(all), files)),
+            Maker::Antigravity => {
+                let v = std::fs::read_to_string(agent_status_file()).ok().map(|text| smooth_core::agents::hook_agents(&text, os::util::now(), by));
+                (v, vec![])
+            }
         };
         link.send(Msg::Agents(by, all, files));
     });
@@ -593,6 +696,11 @@ pub fn limits(link: &Link, cfg: &Ai, by: Audience) {
                 new |= ask::ask(who, seen, by);
             } else {
                 ask::forget(who);
+            }
+        }
+        if cfg.antigravity {
+            if let Some(bin) = antigravity_bin() {
+                new |= refresh_antigravity(&bin);
             }
         }
         if new {
@@ -631,10 +739,13 @@ fn read_limits(cfg: &Ai) -> Option<(Vec<Plan>, Found)> {
     let newest = t3.iter().map(|p| p.seen).max().unwrap_or(0);
     t3.retain(|p| p.seen > newest - 86400);
     let orca = orca_file().map(|f| if cfg.orca { orca(f) } else { vec![] });
+    let ag_plans = if cfg.antigravity { antigravity_disk() } else { vec![] };
+    let antigravity = antigravity_bin().map(|_| ag_plans.len());
     let mut found = Found {
         codex_since,
         t3: files.map(|_| t3.len()),
         orca: orca.as_ref().map(Vec::len),
+        antigravity,
         claude,
         own: vec![],
         copilot: os::copilot::root().is_some(),
@@ -643,6 +754,7 @@ fn read_limits(cfg: &Ai) -> Option<(Vec<Plan>, Found)> {
     };
     all.extend(t3);
     all.extend(orca.into_iter().flatten());
+    all.extend(ag_plans);
     for s in &cfg.sources {
         let own = match s.starts_with("https://") {
             true => usage::own(&fetched(s), s, os::util::now()),

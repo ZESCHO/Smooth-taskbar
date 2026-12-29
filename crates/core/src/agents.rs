@@ -9,9 +9,10 @@ pub enum Maker {
     T3,
     Copilot,
     OpenCode,
+    Antigravity,
 }
 impl Maker {
-    pub const ALL: [Maker; 3] = [Maker::T3, Maker::Copilot, Maker::OpenCode];
+    pub const ALL: [Maker; 4] = [Maker::T3, Maker::Copilot, Maker::OpenCode, Maker::Antigravity];
     pub fn name(self) -> &'static str {
         self.apps()[0]
     }
@@ -21,6 +22,7 @@ impl Maker {
             Maker::T3 => &["T3 Code"],
             Maker::Copilot => &["GitHub Copilot"],
             Maker::OpenCode => &["OpenCode", "OpenChamber"],
+            Maker::Antigravity => &["Antigravity"],
         }
     }
 }
@@ -145,6 +147,38 @@ pub fn wsl(settings: &str) -> Option<Wsl> {
     on("wslBackendEnabled").then(|| Wsl { distro, only: on("wslOnly") })
 }
 
+/// Parses external agent status hooks (e.g., Antigravity `hooks.json` writing `agent-status.json`).
+/// Stale `working` entries older than 10 minutes are dropped so a crashed session never sticks.
+pub fn hook_agents(json: &str, now: i64, by: Maker) -> Vec<Agent> {
+    let Ok(v) = serde_json::from_str::<Value>(json) else { return vec![] };
+    let list = match v.get("agents").or_else(|| v.get("sessions")).unwrap_or(&v) {
+        Value::Array(a) => a.clone(),
+        obj if obj.is_object() => vec![obj.clone()],
+        _ => return vec![],
+    };
+    let mut out = vec![];
+    for item in list {
+        let Some(id) = item.get("id").and_then(Value::as_str).filter(|s| !s.is_empty()) else { continue };
+        let updated = item.get("updated").or_else(|| item.get("updated_at")).and_then(Value::as_i64).unwrap_or(now);
+        let phase = match item.get("phase").or_else(|| item.get("status")).and_then(Value::as_str).unwrap_or("") {
+            "working" | "running" => Phase::Working,
+            "question" | "user_input" => Phase::Question,
+            "approval" | "permission" => Phase::Approval,
+            "done" | "completed" => Phase::Done,
+            "failed" | "error" => Phase::Failed,
+            _ => Phase::Idle,
+        };
+        if phase == Phase::Working && now - updated > 600 {
+            continue;
+        }
+        let app = item.get("project").or_else(|| item.get("app")).and_then(Value::as_str).unwrap_or(by.name());
+        let title = item.get("title").and_then(Value::as_str).filter(|s| !s.is_empty()).unwrap_or(app);
+        let run = item.get("run").and_then(Value::as_str).map(String::from).unwrap_or_else(|| updated.to_string());
+        out.push(Agent { id: id.into(), title: title.into(), project: app.into(), run, phase, by, within: vec![] });
+    }
+    out
+}
+
 /// What the user may want to hear about since the last look. That a thread seen for the first time is over is no news:
 /// it has only been renamed or opened again. That it waits for the user is.
 pub fn news<'a>(was: &[Agent], now: &'a [Agent]) -> Vec<&'a Agent> {
@@ -221,5 +255,18 @@ mod tests {
         assert_eq!(phases(&[], &asks), [Phase::Question], "it began and asked between two looks");
         assert_eq!(phases(&asks, &asks), []);
         assert!(!Phase::Done.wanted(Agents::Needed) && Phase::Done.wanted(Agents::All) && !Phase::Question.wanted(Agents::Off));
+    }
+    #[test]
+    fn parses_hook_agents_and_drops_stale_working() {
+        let j = r#"{"agents":[
+            {"id":"a1","title":"Refactor","app":"Antigravity","phase":"working","updated":950},
+            {"id":"a2","title":"Old","app":"Antigravity","phase":"working","updated":100},
+            {"id":"a3","title":"Ask","app":"Antigravity","phase":"question","updated":980}
+        ]}"#;
+        let out = hook_agents(j, 1000, Maker::Antigravity);
+        assert_eq!(out.len(), 2);
+        assert_eq!(out[0].id, "a1");
+        assert_eq!(out[0].by, Maker::Antigravity);
+        assert_eq!(out[1].phase, Phase::Question);
     }
 }

@@ -238,6 +238,22 @@ fn follow<'a>(current: &'a str, before: &'a str, players: &'a [Player], quiet: &
     let plays = players.iter().filter(loud).find(|p| p.playing);
     plays.or_else(|| players.iter().filter(loud).find(|p| p.app == before)).map_or(current, |p| &p.app)
 }
+/// When Windows reports no current session (for instance after pausing Spotify), keep following the previously
+/// watched app as long as its session is still alive in `players`.
+fn pinned_app<'a>(current: Option<&'a str>, before: &'a str, players: &'a [Player], quiet: &[String]) -> Option<&'a str> {
+    if let Some(c) = current {
+        return Some(follow(c, before, players, quiet));
+    }
+    let loud = |p: &&Player| !quiet.contains(&p.app);
+    players
+        .iter()
+        .filter(loud)
+        .find(|p| p.playing)
+        .or_else(|| players.iter().find(|p| p.app == before && !before.is_empty()))
+        .or_else(|| players.iter().filter(loud).next())
+        .or_else(|| players.first())
+        .map(|p| p.app.as_str())
+}
 
 struct Watch {
     session: Session,
@@ -374,18 +390,22 @@ pub fn start(post: Post<Option<Track>>, post_players: Post<Vec<Player>>) -> Send
                 let of = |app: &str| all.iter().find(|s| name(s) == app).cloned();
                 let before = watch.as_ref().map(|w| name(&w.session)).unwrap_or_default();
                 let chosen = picked.as_ref().and_then(|(s, app)| Some(all[place(&all, s, app, name)?].clone())).or_else(|| {
-                    let current = m.GetCurrentSession().ok()?;
-                    let id = name(&current);
-                    let app = follow(&id, &before, &players, &quiet);
-                    if app == id {
-                        Some(current)
-                    } else {
-                        of(app)
+                    let current = m.GetCurrentSession().ok();
+                    let current_id = current.as_ref().map(&name);
+                    let app = pinned_app(current_id.as_deref(), &before, &players, &quiet);
+                    match (app, current, current_id.as_deref()) {
+                        (Some(a), Some(c), Some(id)) if a == id => Some(c),
+                        (Some(a), _, _) => of(a),
+                        (None, c, _) => c.or_else(|| of(&before)),
                     }
                 });
                 // Without news of sessions they are the ones they were, whatever object Windows hands out for them.
                 let same = matches!((&watch, &chosen), (Some(w), Some(c)) if w.session == *c || !news.sessions && !turn && name(c) == before);
                 if !same {
+                    let next_app = chosen.as_ref().map(&name);
+                    if next_app.as_deref() != Some(before.as_str()) {
+                        song = Default::default();
+                    }
                     watch = chosen.and_then(|c| Watch::new(c, &own).ok());
                     news.song = true;
                 }
@@ -407,11 +427,13 @@ pub fn start(post: Post<Option<Track>>, post_players: Post<Vec<Player>>) -> Send
                         let title = p.Title().map(|t| t.to_string()).unwrap_or_default();
                         let artist = p.Artist().map(|t| t.to_string()).unwrap_or_default();
                         let new = p.Thumbnail().ok().and_then(|t| cover(&t));
-                        // Keep the same picture object when nothing changed, so nothing is redrawn.
-                        let keep = song.0 == title && song.1 == artist && song.2.as_deref() == new.as_ref();
-                        if !keep {
-                            again &= song.0 == title && song.1 == artist;
-                            song = (title, artist, new.map(Arc::new));
+                        // Keep the last song metadata if a paused player momentarily reports an empty title.
+                        if !title.is_empty() {
+                            let keep = song.0 == title && song.1 == artist && song.2.as_deref() == new.as_ref();
+                            if !keep {
+                                again &= song.0 == title && song.1 == artist;
+                                song = (title, artist, new.map(Arc::new));
+                            }
                         }
                     }
                 }
@@ -456,6 +478,16 @@ mod tests {
         assert_eq!(place(&all, &(7, "songs"), "songs", name), Some(2));
         assert_eq!(place(&all, &(7, "browser"), "browser", name), None);
         assert_eq!(place(&all, &(7, "radio"), "radio", name), None);
+    }
+    #[test]
+    fn paused_session_stays_pinned_until_closed() {
+        let player = |app: &str, playing| Player { key: 0, app: app.into(), playing, can_play_pause: true, can_prev: true, can_next: true };
+        let paused = [player("Spotify", false)];
+        assert_eq!(pinned_app(None, "Spotify", &paused, &[]), Some("Spotify"));
+        assert_eq!(pinned_app(None, "Spotify", &[], &[]), None);
+        let both = [player("Spotify", false), player("Browser", true)];
+        assert_eq!(pinned_app(None, "Spotify", &both, &[]), Some("Browser"));
+        assert_eq!(pinned_app(None, "Spotify", &both, &["Browser".to_string()]), Some("Spotify"));
     }
     #[test]
     fn news_come_together_and_wishes_at_once() {

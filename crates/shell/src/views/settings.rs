@@ -323,6 +323,9 @@ pub fn island_name(i: Island) -> &'static str {
         Island::Gpu => tr("Graphics card"),
         Island::Disk => tr("Disks"),
         Island::Network => tr("Network"),
+        Island::Telemetry => "System",
+        Island::Countdown => "Countdown",
+        Island::ReserveSpace => "Dock / Overlay",
         Island::Ai => tr("AI limits"),
         Island::Github => "GitHub",
         Island::ScreenTime => tr("Screen time"),
@@ -476,11 +479,12 @@ fn keys_of(p: Page) -> &'static [&'static str] {
             "alerts.agents",
             "alerts.copilot",
             "alerts.opencode",
+            "alerts.antigravity",
             "alerts.shots",
             "alerts.downloads",
         ],
         Page::Keys => &["general.win_key", "general.alt_tab", "general.media_keys", "general.clips_key", "general.search_key", "switcher.same_app"],
-        Page::Ai => &["ai.t3", "ai.claude", "ai.codex", "ai.ask_claude", "ai.ask_codex", "ai.orca", "ai.number", "ai.both", "ai.count", "ai.detail", "ai.grouped", "ai.warn"],
+        Page::Ai => &["ai.t3", "ai.claude", "ai.codex", "ai.antigravity", "ai.ask_claude", "ai.ask_codex", "ai.orca", "ai.number", "ai.both", "ai.count", "ai.detail", "ai.grouped", "ai.warn"],
         Page::Feeds => &["weather.units", "weather.air"],
         Page::Privacy => &["feeds.clipboard", "feeds.skip_secrets", "feeds.forget_days", "feeds.remember"],
         Page::About => &["general.updates"],
@@ -1132,6 +1136,14 @@ fn alerts(l: &mut List) {
             picks!(cfg.alerts.opencode, alerts.opencode; tr("Off") => Agents::Off, tr("When needed") => Agents::Needed, tr("Also when done") => Agents::All),
         );
     }
+    if st.found.antigravity.is_some() || cfg.alerts.antigravity != Agents::Off {
+        l.section("Antigravity");
+        l.pick(
+            tr("Agents"),
+            "The pill tells, a click focuses Antigravity",
+            picks!(cfg.alerts.antigravity, alerts.antigravity; tr("Off") => Agents::Off, tr("When needed") => Agents::Needed, tr("Also when done") => Agents::All),
+        );
+    }
     l.section(tr("From other programs"));
     for id in &cfg.alerts.muted {
         let k = id.clone();
@@ -1247,6 +1259,12 @@ fn ai(l: &mut List) {
         c.ai.ask_codex = !(c.ai.codex && c.ai.ask_codex);
         c.ai.codex |= c.ai.ask_codex;
     });
+    l.toggle(
+        "Antigravity",
+        if st.found.antigravity.is_some() { "Reads your quotas from the Antigravity CLI" } else { "Not on this PC" },
+        cfg.ai.antigravity,
+        |c| c.ai.antigravity ^= true,
+    );
     for (i, s) in cfg.ai.sources.iter().enumerate() {
         let name = if s.starts_with("https://") { short_url(s) } else { smooth_platform::util::file_stem(s) };
         let sub = match st.found.own.get(i) {
@@ -1457,6 +1475,7 @@ mod tests {
             "weather.town",
             "feeds.github",
             "feeds.calendars",
+            "feeds.countdowns",
             "ai.sources",
             "ai.accounts",
         ];
