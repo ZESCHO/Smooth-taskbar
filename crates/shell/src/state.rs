@@ -194,6 +194,7 @@ pub enum Slide {
     App(String),
     Seek,
     Tint,
+    PanelTint,
     Shadows,
     Corners,
     IconSize,
@@ -608,6 +609,7 @@ pub struct State {
     /// While a contrast theme is on in Windows, its colours are the ones to use.
     pub contrast: Option<Contrast>,
     pub pal: Palette,
+    pub panel_pal: Palette,
     /// Taken from the wallpaper.
     pub accent: Color,
     /// Local time in seconds.
@@ -848,6 +850,7 @@ impl State {
         let now = os::util::local_now();
         State {
             pal: Palette::new(true, accent, cfg.look.tint),
+            panel_pal: Palette::new(true, accent, cfg.look.panel_tint),
             cfg,
             look,
             rtl: false,
@@ -999,21 +1002,29 @@ impl State {
             Saving::Never => false,
         }
     }
+    pub fn glass_pal(&self, what: &What) -> &Palette {
+        if matches!(what, What::Island(_)) { &self.pal } else { &self.panel_pal }
+    }
     /// The colours for everything.
     pub fn colour(&mut self, dark: bool, accent: Color) {
         if let Some(c) = self.contrast {
-            self.pal = Palette::contrast(c);
+            let pal = Palette::contrast(c);
+            self.pal = pal;
+            self.panel_pal = pal;
             return;
         }
         let look = &self.cfg.look;
         self.pal = Palette::new(dark, accent, look.tint);
+        self.panel_pal = Palette::new(dark, accent, look.panel_tint);
         let line = match look.border {
             Border::Normal => return,
             Border::Clear if dark => Color::WHITE.alpha(0.45),
             Border::Clear => Color::BLACK.alpha(0.30),
             Border::Off => Color::WHITE.alpha(0.0),
         };
-        self.pal.rim = (line, line.alpha(line.a * 0.6));
+        let rim = (line, line.alpha(line.a * 0.6));
+        self.pal.rim = rim;
+        self.panel_pal.rim = rim;
     }
     pub fn today(&self) -> Date {
         Date::of(self.now)

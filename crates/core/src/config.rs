@@ -458,6 +458,7 @@ pub struct Look {
     pub panel_glass: Glass,
     /// 0.3 (clear) – 0.95 (nearly solid).
     pub tint: f32,
+    pub panel_tint: f32,
     /// How dark the shadows are, in per cent. At 0 there are none.
     pub shadows: f32,
     /// How round the corners of islands and panels are, in per cent. At 0 they are square.
@@ -1149,6 +1150,7 @@ impl Default for Look {
             glass: Glass::Live,
             panel_glass: Glass::Solid,
             tint: 0.62,
+            panel_tint: 0.82,
             shadows: 100.0,
             corners: 100.0,
             border: Border::Normal,
@@ -1460,6 +1462,7 @@ impl Config {
             pins.repair();
         }
         self.look.tint = if self.look.tint.is_finite() { self.look.tint.clamp(0.3, 0.95) } else { 0.62 };
+        self.look.panel_tint = if self.look.panel_tint.is_finite() { self.look.panel_tint.clamp(0.3, 0.95) } else { 0.82 };
         for part in [&mut self.look.shadows, &mut self.look.corners] {
             *part = if part.is_finite() { part.clamp(0.0, 100.0).round() } else { 100.0 };
         }

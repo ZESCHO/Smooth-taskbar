@@ -671,7 +671,7 @@ impl Overlay {
                         let painted = s.update(&cx, &what, *r, dirty, spring);
                         if was_island != matches!(what, What::Island(_)) {
                             let style = if matches!(what, What::Island(_)) { &self.style } else { &self.panel_style };
-                            let _ = s.glass.style(style, &st.pal);
+                            let _ = s.glass.style(style, st.glass_pal(&what));
                         }
                         if opens || held {
                             s.glass.lift((0.0, 0.0), motion.feedback())?;
