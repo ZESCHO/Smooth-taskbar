@@ -69,6 +69,7 @@ pub enum Msg {
     Numbers(os::badges::Numbers),
     Windows(os::wins::Change),
     Stats(os::stats::Stats, Option<Vec<os::stats::Process>>),
+    Fan(Option<os::razer::FanState>),
     Copied(Copied),
     /// Pictures dropped on the bar that were no files, and the text that came with them.
     Brought(Vec<Copied>, Option<String>),
@@ -957,6 +958,39 @@ pub fn load_settings(link: &Link) {
             link.send(Msg::Loaded(std::fs::read_to_string(p).ok().and_then(|t| Config::given(&t)).map(Box::new)));
         }
     });
+}
+
+/// Polls and controls Razer Blade fans off the UI thread.
+pub fn fan(link: &Link) -> Sender<os::razer::Cmd> {
+    let (tx, rx) = channel::<os::razer::Cmd>();
+    let link = link.clone();
+    thread("razer-fan", move || {
+        let mut dev: Option<os::razer::Device> = None;
+        while let Ok(mut cmd) = rx.recv() {
+            // Drain queued commands; never let a trailing Poll overwrite a write command.
+            while let Ok(next) = rx.try_recv() {
+                if !matches!(next, os::razer::Cmd::Poll) || matches!(cmd, os::razer::Cmd::Poll) {
+                    cmd = next;
+                }
+            }
+            if dev.is_none() {
+                dev = os::razer::Device::detect();
+            }
+            let state = match dev.as_ref() {
+                Some(d) => match cmd {
+                    os::razer::Cmd::Poll => d.read(),
+                    os::razer::Cmd::SetAuto => d.set_auto(),
+                    os::razer::Cmd::SetManual(rpm) => d.set_manual(rpm),
+                },
+                None => None,
+            };
+            if state.is_none() {
+                dev = None;
+            }
+            link.send(Msg::Fan(state));
+        }
+    });
+    tx
 }
 
 #[cfg(test)]

@@ -52,6 +52,7 @@ pub mod topic {
     pub const KEYBOARD: u32 = 1 << 28;
     /// Another second on the clock of the bar.
     pub const SECOND: u32 = 1 << 29;
+    pub const FAN: u32 = 1 << 31;
     pub const ALL: u32 = u32::MAX;
 }
 
@@ -103,7 +104,8 @@ pub fn topics(w: &What) -> u32 {
         What::Island(I::Disk) => DISKS,
         What::Island(I::Network) => TRAFFIC,
         What::Island(I::Telemetry) => STATS,
-        What::Widget(I::Memory | I::Cpu | I::Gpu | I::Disk | I::Network | I::Telemetry) => STATS | ICONS,
+        What::Widget(I::Memory | I::Cpu | I::Gpu | I::Disk | I::Network) => STATS | ICONS,
+        What::Widget(I::Telemetry) => STATS | ICONS | FAN,
         What::Island(I::Countdown) | What::Widget(I::Countdown) => CLOCK | VIEW,
         What::Island(I::ReserveSpace) => VIEW,
         What::Island(I::Ai) | What::Widget(I::Ai) => LIMITS | CLOCK,

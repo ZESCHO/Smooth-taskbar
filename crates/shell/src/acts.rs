@@ -776,6 +776,27 @@ impl App {
                 crate::pick::colour(&self.link);
             }
             Act::Quit => self.quit(),
+            Act::FanAuto => {
+                if let Some(f) = &mut self.st.fan {
+                    f.manual = false;
+                }
+                self.st.fan_target = None;
+                self.st.fan_busy = true;
+                self.dirty |= topic::FAN;
+                let _ = self.to.fan.send(smooth_platform::razer::Cmd::SetAuto);
+            }
+            Act::FanManual(rpm) => {
+                let (min_rpm, max_rpm) = self.st.fan.map_or((3500, 5000), |f| (f.min_rpm, f.max_rpm));
+                let rpm = smooth_platform::razer::clamp_rpm(rpm, min_rpm, max_rpm);
+                if let Some(f) = &mut self.st.fan {
+                    f.manual = true;
+                    f.rpm = rpm;
+                }
+                self.st.fan_target = None;
+                self.st.fan_busy = true;
+                self.dirty |= topic::FAN;
+                let _ = self.to.fan.send(smooth_platform::razer::Cmd::SetManual(rpm));
+            }
             Act::RestartExplorer => util::thread("explorer", || {
                 let mut pids: Vec<u32> = taskbar::explorer_bars().into_iter().map(wins::pid).collect();
                 pids.dedup();

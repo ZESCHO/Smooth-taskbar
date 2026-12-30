@@ -62,6 +62,7 @@ pub enum Tick {
     /// The next second on the clock of the bar.
     Clock,
     Stats,
+    Fan,
     /// Something the pill shows has run out.
     Pill,
     /// The pause was more than the gap between two songs.
@@ -236,6 +237,7 @@ pub struct Services {
     pub light: Sender<power::Cmd>,
     pub power: Sender<power::Pick>,
     pub stats: Sender<Option<stats::Ask>>,
+    pub fan: Sender<os::razer::Cmd>,
     pub clips: Sender<()>,
     pub loader: Loader,
 }
@@ -350,6 +352,7 @@ pub struct App {
     visible: bool,
     /// How often the computer was measured since the numbers came into view.
     looks: u32,
+    fan_probed: bool,
     /// The player whose sound moves the bars.
     listening: Option<String>,
     /// Whether the volume of single programs can be seen.
@@ -466,6 +469,7 @@ impl App {
             light: power::brightness(link.post(Msg::Screens)),
             power: power::schemes(link.post(Msg::Schemes)),
             stats: jobs::stats(&link),
+            fan: jobs::fan(&link),
             clips: jobs::clips(&link),
             loader: Loader::new(&link),
         };
@@ -533,6 +537,7 @@ impl App {
             rooms: taskbar::Rooms::now(),
             visible: true,
             looks: 0,
+            fan_probed: false,
             listening: None,
             mixing: false,
             songs: HashMap::new(),
@@ -801,6 +806,18 @@ impl App {
                 let _ = self.to.stats.send(None);
             }
         }
+        let tel_open = widget == Some(Island::Telemetry);
+        if !self.fan_probed && self.shows(|i| i == Island::Telemetry) {
+            self.fan_probed = true;
+            let _ = self.to.fan.send(os::razer::Cmd::Poll);
+        }
+        if tel_open {
+            if !self.waiting(Tick::Fan) {
+                self.after(Tick::Fan, 0);
+            }
+        } else {
+            self.cancel(Tick::Fan);
+        }
         if !(self.st.cfg.status.seconds && self.st.cfg.status.shows(Symbol::Clock) && self.shows(|i| i == Island::Status)) {
             self.cancel(Tick::Clock);
         } else if !self.waiting(Tick::Clock) {
@@ -952,6 +969,15 @@ impl App {
                     .map(|by| (by, self.st.wins.iter().map(|w| w.pid).collect())),
                 };
                 let _ = self.to.stats.send(Some(ask));
+            }
+            Tick::Fan => {
+                let dragging = matches!(self.grab, crate::input::Grab::Slide(Slide::Fan, ..));
+                if !dragging && !self.st.fan_busy {
+                    let _ = self.to.fan.send(os::razer::Cmd::Poll);
+                }
+                if self.panel() == Some(&What::Widget(Island::Telemetry)) {
+                    self.after(Tick::Fan, 3000);
+                }
             }
             Tick::Song => {
                 let t = self.next_track.take();
@@ -1730,6 +1756,14 @@ impl App {
                 } else {
                     views::bar::meters(st).iter().zip(&was).filter(|(now, was)| now != was).fold(views::bar::curves(st), |all, (m, _)| all | m.0)
                 };
+            }
+            Msg::Fan(f) => {
+                st.fan_busy = false;
+                if !matches!(self.grab, crate::input::Grab::Slide(Slide::Fan, ..)) {
+                    st.fan = f;
+                    st.fan_target = None;
+                }
+                self.dirty |= topic::FAN;
             }
             Msg::Copied(c) => self.copied(c),
             Msg::Brought(all, text) => self.brought(all, text),

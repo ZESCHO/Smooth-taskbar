@@ -201,6 +201,7 @@ pub enum Slide {
     Recent,
     Distance,
     Size,
+    Fan,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -399,6 +400,8 @@ pub enum Act {
     ColorPicker,
     Quit,
     RestartExplorer,
+    FanAuto,
+    FanManual(u16),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -687,6 +690,9 @@ pub struct State {
     /// Those to choose from, as they were when somebody last wanted to.
     pub adapters: Vec<os::stats::Adapter>,
     pub top: Vec<os::stats::Process>,
+    pub fan: Option<os::razer::FanState>,
+    pub fan_target: Option<u16>,
+    pub fan_busy: bool,
 
     pub notes: Vec<os::notify::Note>,
     pub notes_denied: bool,
@@ -901,6 +907,9 @@ impl State {
             traffic: Default::default(),
             adapters: vec![],
             top: vec![],
+            fan: None,
+            fan_target: None,
+            fan_busy: false,
             notes: vec![],
             notes_denied: false,
             unfolded: None,

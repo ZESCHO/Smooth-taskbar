@@ -960,6 +960,14 @@ impl App {
             Slide::Shadows => self.set(|c| c.look.shadows = (v * 20.0).round() * 5.0),
             Slide::Corners => self.set(|c| c.look.corners = (v * 20.0).round() * 5.0),
             Slide::IconSize => self.set(|c| c.bar.icon_size = (Bar::ICON_SIZE_MIN + (Bar::ICON_SIZE_MAX - Bar::ICON_SIZE_MIN) * v).round()),
+            Slide::Fan => {
+                if let Some(f) = &self.st.fan {
+                    let span = (f.max_rpm - f.min_rpm) as f32;
+                    let raw = (f.min_rpm as f32 + span * v).round() as u16;
+                    self.st.fan_target = Some(smooth_platform::razer::clamp_rpm(raw, f.min_rpm, f.max_rpm));
+                    self.dirty |= topic::FAN;
+                }
+            }
         }
     }
     fn slide_end(&mut self, s: &Slide) {
@@ -972,6 +980,17 @@ impl App {
             (Slide::Distance | Slide::Size, _) => self.later(Tick::Settled, 300),
             (Slide::Volume, _) if self.st.cfg.quick.chime => {
                 let _ = self.to.audio.send(audio::Cmd::Chime);
+            }
+            (Slide::Fan, _) => {
+                if let Some(rpm) = self.st.fan_target.take() {
+                    if let Some(f) = &mut self.st.fan {
+                        f.manual = true;
+                        f.rpm = rpm;
+                    }
+                    self.st.fan_busy = true;
+                    let _ = self.to.fan.send(smooth_platform::razer::Cmd::SetManual(rpm));
+                    self.dirty |= topic::FAN;
+                }
             }
             _ => {}
         }
@@ -1221,6 +1240,10 @@ impl App {
             Slide::Volume => Some(self.st.sound.volume),
             Slide::Brightness(m) => self.st.screens.iter().find(|x| x.monitor == *m).map(|x| x.level),
             Slide::App(exe) => self.st.sound.sessions.iter().find(|x| x.exe == *exe).map(|x| x.volume),
+            Slide::Fan => self.st.fan.map(|f| {
+                let rpm = self.st.fan_target.unwrap_or(f.rpm);
+                ((rpm.saturating_sub(f.min_rpm)) as f32 / (f.max_rpm - f.min_rpm).max(1) as f32).clamp(0.0, 1.0)
+            }),
             _ => None,
         }
     }

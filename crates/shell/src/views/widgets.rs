@@ -45,7 +45,8 @@ pub fn size(st: &State, ctx: Ctx, w: &What) -> (f32, f32) {
             Island::Telemetry => {
                 let gpu_h = if st.stats.gpus.is_empty() { 0.0 } else { CARD + 8.0 };
                 let disks_h = st.stats.disks.len().min(3) as f32 * 56.0;
-                (404.0, (PAD * 2.0 + 34.0 + gpu_h + 108.0 + disks_h + 64.0).min(max))
+                let fan_h = if st.fan.is_some() { 136.0 } else { 0.0 };
+                (404.0, (PAD * 2.0 + 34.0 + gpu_h + 108.0 + disks_h + 64.0 + fan_h).min(max))
             }
             Island::Countdown => {
                 let rows = st.cfg.feeds.countdowns.len().max(1) as f32;
@@ -294,6 +295,49 @@ fn telemetry(ui: &mut Ui, mut a: Rect) {
         ui.p.circle(r.x + 15.0, r.y + 19.0, 4.0, col);
         ui.text(l, rect(r.x + 26.0, r.y + 10.0, r.w - 32.0, 16.0), 11.5, 400, c.dim);
         ui.text(&speed(&st.cfg.bar, v), rect(r.x + 12.0, r.y + 28.0, r.w - 18.0, 20.0), 14.0, 600, c.text);
+    }
+    if let Some(f) = st.fan {
+        a.cut_top(10.0);
+        let r = a.cut_top(124.0);
+        ui.card(r);
+        let mut q = r.inset(12.0, 10.0);
+        let shown_rpm = st.fan_target.unwrap_or(f.rpm).clamp(f.min_rpm, f.max_rpm);
+        let mut head = q.cut_top(28.0);
+        ui.segments(
+            head.cut_right(136.0),
+            &[
+                ("Auto".into(), !f.manual, Act::FanAuto),
+                ("Manual".into(), f.manual, Act::FanManual(shown_rpm)),
+            ],
+        );
+        ui.p.icon(g::SPEED, head.cut_left(18.0), 14.0, if f.manual { c.accent } else { c.dim });
+        head.cut_left(6.0);
+        let title_w = ui.p.measure("Razer Fan", 13.0, 600) + 8.0;
+        ui.text("Razer Fan", head.cut_left(title_w), 13.0, 600, c.text);
+        ui.text(f.perf.name(), head, 11.5, 400, c.dim);
+
+        q.cut_top(8.0);
+        let mut row = q.cut_top(28.0);
+        let (readout, rcol) = if f.manual || st.fan_target.is_some() {
+            (format!("{shown_rpm} RPM"), c.accent)
+        } else {
+            ("Auto".into(), c.dim)
+        };
+        ui.right(&readout, row.cut_right(74.0), 12.5, 600, rcol);
+        row.cut_right(8.0);
+        let pos = ((shown_rpm.saturating_sub(f.min_rpm)) as f32 / (f.max_rpm - f.min_rpm).max(1) as f32).clamp(0.0, 1.0);
+        ui.slider(row, pos, None, "Fan speed", Slide::Fan);
+
+        q.cut_top(8.0);
+        let span = (f.max_rpm - f.min_rpm) as f32;
+        let presets: [u16; 4] = [0, 1, 2, 3].map(|i| {
+            let raw = (f.min_rpm as f32 + span * (i as f32 / 3.0)).round() as u16;
+            smooth_platform::razer::clamp_rpm(raw, f.min_rpm, f.max_rpm)
+        });
+        for (btn_r, preset) in q.cut_top(28.0).columns(4, 6.0).into_iter().zip(presets) {
+            let kind = if f.manual && shown_rpm == preset { Kind::Primary } else { Kind::Normal };
+            ui.button(btn_r, None, &format!("{preset}"), kind, Act::FanManual(preset));
+        }
     }
 }
 
