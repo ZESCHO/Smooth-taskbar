@@ -84,6 +84,13 @@ fn outlines(mark: &str, size: f32) -> Vec<Vec<(f32, f32)>> {
     };
     mark.split(';').map(points).collect()
 }
+const GITHUB: &str = "120 3 101 5 82 9 65 16 49 26 35 38 23 52 13 68 6 85 2 104 0 123 1 139 4 154 9 168 15 181 23 194 33 205 43 215 55 224 68 231 82 237 88 236 90 231 90 227 90 220 90 211 76 212 65 210 57 205 53 200 50 196 50 195 44 184 39 178 36 177 33 171 37 170 47 173 53 179 56 182 63 190 70 194 78 195 85 194 90 192 93 182 98 176 90 175 82 173 75 171 67 167 61 162 55 157 50 149 47 140 44 129 43 117 44 109 46 102 48 96 52 90 56 85 54 81 53 74 54 64 57 53 58 53 62 53 68 54 78 58 90 65 97 63 105 62 112 61 120 61 127 61 135 62 143 63 150 65 162 58 171 54 178 53 181 53 183 53 186 64 186 74 185 81 184 85 188 90 192 96 194 102 196 109 196 117 195 129 193 140 189 149 185 157 179 162 172 167 165 171 157 173 149 175 141 176 145 181 148 188 150 198 150 209 149 219 149 226 149 231 151 235 158 237 172 231 185 224 197 215 207 205 217 194 225 181 231 168 236 154 239 139 240 123 238 104 234 85 227 68 217 52 205 38 191 26 175 16 158 9 139 5";
+
+/// The GitHub Octocat mark, kept out of `MARKS` so "GitHub Copilot" still gets Copilot's mark.
+pub fn github(p: &Painter, r: Rect, col: Color) {
+    p.contours(&outlines(GITHUB, r.h), r, col);
+}
+
 /// The mark of a service, or its first letter.
 pub fn draw(p: &Painter, maker: &str, r: Rect, col: Color) {
     match known(maker) {
@@ -98,7 +105,7 @@ mod tests {
 
     #[test]
     fn every_mark_is_whole_and_fits() {
-        for (name, mark) in MARKS {
+        for (name, mark) in MARKS.into_iter().chain([("github", GITHUB)]) {
             let all = outlines(mark, 240.0);
             // No number was left out as unreadable.
             assert_eq!(all.iter().map(|o| o.len() * 2).sum::<usize>(), mark.split([' ', ';']).count(), "{name}");
