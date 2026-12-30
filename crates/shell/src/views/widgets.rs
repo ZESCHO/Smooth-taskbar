@@ -334,15 +334,11 @@ fn telemetry(ui: &mut Ui, mut a: Rect) {
 
         q.cut_top(8.0);
         let span = (f.max_rpm - f.min_rpm) as f32;
-        let presets: [u16; 4] = if (f.min_rpm, f.max_rpm) == (3500, 5300) {
-            [3500, 4000, 4500, 5300]
-        } else {
-            [0, 1, 2, 3].map(|i| {
-                let raw = (f.min_rpm as f32 + span * (i as f32 / 3.0)).round() as u16;
-                smooth_platform::razer::clamp_rpm(raw, f.min_rpm, f.max_rpm)
-            })
-        };
-        for (btn_r, preset) in q.cut_top(28.0).columns(4, 6.0).into_iter().zip(presets) {
+        let presets: [u16; 5] = [0, 1, 2, 3, 4].map(|i| {
+            let raw = (f.min_rpm as f32 + span * (i as f32 / 4.0)).round() as u16;
+            smooth_platform::razer::clamp_rpm(raw, f.min_rpm, f.max_rpm)
+        });
+        for (btn_r, preset) in q.cut_top(28.0).columns(5, 6.0).into_iter().zip(presets) {
             let kind = if f.manual && shown_rpm == preset { Kind::Primary } else { Kind::Normal };
             ui.button(btn_r, None, &format!("{preset}"), kind, Act::FanManual(preset));
         }

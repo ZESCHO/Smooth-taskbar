@@ -175,7 +175,7 @@ fn is_blade_pid(pid: u16) -> bool {
 /// Safe manual RPM envelope per Blade chassis (`librazer`'s `FAN_RANGE_BY_PID`).
 fn fan_range(pid: u16) -> (u16, u16) {
     match pid {
-        0x026D => (3500, 5300),
+        0x026D => (4500, 5300),
         0x0268 | 0x026A | 0x026F | 0x0270 | 0x027A | 0x028C => (3500, 5000),
         0x026E | 0x0279 => (2300, 4300),
         0x0276 => (2000, 5400),
@@ -432,12 +432,12 @@ mod tests {
 
     #[test]
     fn rpm_clamping_and_100_step_rounding() {
-        assert_eq!(clamp_rpm(1000, 3500, 5000), 3500);
-        assert_eq!(clamp_rpm(6000, 3500, 5300), 5300);
+        assert_eq!(clamp_rpm(1000, 4500, 5300), 4500);
+        assert_eq!(clamp_rpm(6000, 4500, 5300), 5300);
         assert_eq!(clamp_rpm(4240, 3500, 5000), 4200);
         assert_eq!(clamp_rpm(4250, 3500, 5000), 4300);
         assert_eq!(clamp_rpm(4500, 3500, 5000), 4500);
-        assert_eq!(fan_range(0x026D), (3500, 5300));
+        assert_eq!(fan_range(0x026D), (4500, 5300));
     }
 
     #[test]
