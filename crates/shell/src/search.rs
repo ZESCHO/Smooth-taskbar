@@ -303,6 +303,7 @@ pub fn results(st: &State, query: &str) -> Vec<Hit> {
         for (name, path) in workspace_folders() {
             if let Some(s) = score(&name) {
                 let mut h = file_hit(&smooth_platform::files::Hit { name, path, folder: true });
+                h.kind = "Project";
                 h.score = s - 15;
                 v.push(h);
             }
@@ -341,11 +342,28 @@ pub fn habit(h: &Hit) -> Option<&str> {
 pub fn sort(v: &mut [Hit]) {
     v.sort_by(|a, b| b.score.cmp(&a.score).then(a.title.len().cmp(&b.title.len())));
 }
+/// Merge async file-search results without dropping instant `Project` folder hits or duplicating paths.
+pub fn merge_files(results: &mut Vec<Hit>, files: &[smooth_platform::files::Hit]) {
+    results.retain(|h| !matches!(h.icon, IconRef::File(_)) || h.kind == "Project");
+    let seen: std::collections::HashSet<String> = results
+        .iter()
+        .filter_map(|h| match &h.icon {
+            IconRef::File(p) => Some(p.to_ascii_lowercase()),
+            _ => None,
+        })
+        .collect();
+    for f in files {
+        if !seen.contains(&f.path.to_ascii_lowercase()) {
+            results.push(file_hit(f));
+        }
+    }
+    sort(results);
+}
 /// Recompute search results after the app list changed, keeping file hits that arrived earlier.
 pub fn refresh(st: &State, query: &str, previous: &[Hit]) -> Vec<Hit> {
     let mut v = results(st, query);
     if !v.is_empty() {
-        v.extend(previous.iter().filter(|h| matches!(h.icon, IconRef::File(_))).cloned());
+        v.extend(previous.iter().filter(|h| matches!(h.icon, IconRef::File(_)) && h.kind != "Project").cloned());
         sort(&mut v);
     }
     v
@@ -583,5 +601,32 @@ mod tests {
         });
         assert!(h.more.iter().any(|m| m.1 == "Open in VS Code" && matches!(&m.2, Act::OpenInCode(p) if p == r"C:\Code\Git-Space\rv32i-cpu")));
         assert!(h.more.iter().any(|m| m.1 == "Open in Terminal" && matches!(&m.2, Act::OpenInTerminal(p) if p == r"C:\Code\Git-Space\rv32i-cpu")));
+    }
+    #[test]
+    fn merge_files_keeps_workspace_projects_and_dedups_paths() {
+        let mut proj = file_hit(&smooth_platform::files::Hit {
+            name: "rv32i-cpu".into(),
+            path: r"C:\Code\Git-Space\rv32i-cpu".into(),
+            folder: true,
+        });
+        proj.kind = "Project";
+        proj.score = 200;
+        let old_file = file_hit(&smooth_platform::files::Hit {
+            name: "stale.txt".into(),
+            path: r"C:\stale.txt".into(),
+            folder: false,
+        });
+        let mut list = vec![proj, old_file];
+        let incoming = vec![
+            smooth_platform::files::Hit { name: "rv32i-cpu".into(), path: r"c:\code\git-space\rv32i-cpu".into(), folder: true },
+            smooth_platform::files::Hit { name: "readme.md".into(), path: r"C:\readme.md".into(), folder: false },
+        ];
+        merge_files(&mut list, &incoming);
+        let paths: Vec<&str> = list.iter().filter_map(|h| match &h.icon { IconRef::File(p) => Some(p.as_str()), _ => None }).collect();
+        assert_eq!(paths, vec![r"C:\Code\Git-Space\rv32i-cpu", r"C:\readme.md"]);
+        assert_eq!(list[0].kind, "Project");
+        merge_files(&mut list, &[]);
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0].title, "rv32i-cpu");
     }
 }
