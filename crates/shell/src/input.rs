@@ -1826,6 +1826,7 @@ fn menu_shortcut(what: &What, key: char, can_hibernate: bool) -> Option<Act> {
         match k {
             Key::Language => self.look_at_keyboard(),
             Key::Win => toggle(self, What::Start, true),
+            Key::TaskManager => self.act(Act::Url(util::system("taskmgr.exe")), self.keyboard()),
             Key::System => {
                 let here = self.here();
                 if self.shown.menu.as_ref().is_some_and(|m| m.what == What::Menu(Menu::System) && m.monitor == here) {

@@ -43,6 +43,8 @@ pub enum Key {
     Lock(bool, bool),
     /// A shortcut that belongs to Windows, but Windows did not get to see it. With Shift?
     Native(u16, bool),
+    /// Ctrl+Shift+Esc: open Task Manager directly while Explorer's taskbar is hidden.
+    TaskManager,
 }
 
 /// Handle standalone Win while leaving Win combinations to Windows.
@@ -323,9 +325,15 @@ impl Machine {
             self.alt_kept |= down;
             return Verdict { swallow: true, mask: false, key: down.then_some(Key::SwitchApp(self.shift)) };
         }
-        // Ctrl+Esc is the standard Windows fallback for Start; Ctrl+Shift+Esc stays Task Manager.
-        if (on.win || on.win_only) && !on.their_start && v == VK_ESCAPE && !self.win && !self.alt && !self.shift && (self.down[VK_LCONTROL.0 as usize] || self.down[VK_RCONTROL.0 as usize]) {
-            return Verdict { swallow: true, mask: false, key: (down && !was).then_some(Key::Win) };
+        // Ctrl+Esc is the standard Windows fallback for Start; Ctrl+Shift+Esc launches Task Manager directly
+        // because Windows' own binding can stop working while Explorer's taskbar is hidden.
+        if (on.win || on.win_only) && v == VK_ESCAPE && !self.win && !self.alt && (self.down[VK_LCONTROL.0 as usize] || self.down[VK_RCONTROL.0 as usize]) {
+            if self.shift {
+                return Verdict { swallow: true, mask: false, key: (down && !was).then_some(Key::TaskManager) };
+            }
+            if !on.their_start {
+                return Verdict { swallow: true, mask: false, key: (down && !was).then_some(Key::Win) };
+            }
         }
         if on.switching && self.alt {
             self.alt_kept = true;
@@ -1048,10 +1056,15 @@ mod tests {
         let v = run(&mut Machine::default(), &game, &[(CTRL, true), (ESC, true), (ESC, false), (CTRL, false)]);
         assert_eq!(v[1], Verdict { swallow: true, mask: false, key: Some(Key::Win) });
         assert!(v[2].swallow && !v[3].swallow);
-        let v = run(&mut Machine::default(), &game, &[(CTRL, true), (VK_LSHIFT.0, true), (ESC, true), (ESC, false)]);
-        assert!(v.iter().all(|v| *v == Verdict::default()));
-        // Ctrl+Shift+Esc stays Task Manager, and handing Win back to Windows leaves Ctrl+Esc alone.
+        let v = run(&mut Machine::default(), &game, &[(CTRL, true), (VK_LSHIFT.0, true), (ESC, true), (ESC, true), (ESC, false)]);
+        assert_eq!(v[2], Verdict { swallow: true, mask: false, key: Some(Key::TaskManager) });
+        assert_eq!(v[3], Verdict { swallow: true, ..Default::default() }, "holding the key does not repeat");
+        assert!(v[4].swallow);
+        // Ctrl+Shift+Esc works in normal mode too, and leaving Win keys to Windows leaves both alone.
         let v = run(&mut Machine::default(), &ALL, &[(CTRL, true), (VK_LSHIFT.0, true), (ESC, true), (ESC, false)]);
+        assert_eq!(v[2], Verdict { swallow: true, mask: false, key: Some(Key::TaskManager) });
+        assert!(v[3].swallow);
+        let v = run(&mut Machine::default(), &On { win: false, ..ALL }, &[(CTRL, true), (VK_LSHIFT.0, true), (ESC, true), (ESC, false)]);
         assert!(v.iter().all(|v| *v == Verdict::default()));
         let v = run(&mut Machine::default(), &On { win: false, ..ALL }, &[(CTRL, true), (ESC, true), (ESC, false), (CTRL, false)]);
         assert!(v.iter().all(|v| *v == Verdict::default()));
