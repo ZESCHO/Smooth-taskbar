@@ -812,6 +812,11 @@ impl App {
             let _ = self.to.fan.send(os::razer::Cmd::Poll);
         }
         if tel_open {
+            if self.st.refresh.is_none() {
+                let mon = self.shown.panel.as_ref().map_or(self.st.monitor, |p| p.monitor);
+                self.st.refresh = power::refresh_rate(mon);
+                self.dirty |= topic::FAN;
+            }
             if !self.waiting(Tick::Fan) {
                 self.after(Tick::Fan, 0);
             }
@@ -974,6 +979,12 @@ impl App {
                 let dragging = matches!(self.grab, crate::input::Grab::Slide(Slide::Fan, ..));
                 if !dragging && !self.st.fan_busy {
                     let _ = self.to.fan.send(os::razer::Cmd::Poll);
+                }
+                let mon = self.shown.panel.as_ref().map_or(self.st.monitor, |p| p.monitor);
+                let next = power::refresh_rate(mon);
+                if next != self.st.refresh {
+                    self.st.refresh = next;
+                    self.dirty |= topic::FAN;
                 }
                 if self.panel() == Some(&What::Widget(Island::Telemetry)) {
                     self.after(Tick::Fan, 3000);
@@ -1169,7 +1180,10 @@ impl App {
                 self.reserve();
                 self.look_around();
             }
-            Tick::Display => self.rebuild(),
+            Tick::Display => {
+                self.st.refresh = None;
+                self.rebuild();
+            }
             // Not while Explorer still has a screen to go.
             Tick::Rooms if !taskbar::calm(Duration::from_millis(100)) => self.after(Tick::Rooms, 100),
             Tick::Rooms => self.rooms.follow(),
@@ -1763,6 +1777,10 @@ impl App {
                     st.fan = f;
                     st.fan_target = None;
                 }
+                self.dirty |= topic::FAN;
+            }
+            Msg::Refresh(r) => {
+                st.refresh = r;
                 self.dirty |= topic::FAN;
             }
             Msg::Copied(c) => self.copied(c),

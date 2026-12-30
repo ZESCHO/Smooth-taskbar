@@ -797,6 +797,14 @@ impl App {
                 self.dirty |= topic::FAN;
                 let _ = self.to.fan.send(smooth_platform::razer::Cmd::SetManual(rpm));
             }
+            Act::RefreshRate(hz) => {
+                let device = self.st.refresh.as_ref().map(|r| r.device.clone()).unwrap_or_default();
+                if let Some(r) = &mut self.st.refresh {
+                    r.current = hz;
+                }
+                self.dirty |= topic::FAN;
+                jobs::set_refresh_rate(&self.link, device, hz);
+            }
             Act::RestartExplorer => util::thread("explorer", || {
                 let mut pids: Vec<u32> = taskbar::explorer_bars().into_iter().map(wins::pid).collect();
                 pids.dedup();

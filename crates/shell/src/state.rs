@@ -402,6 +402,7 @@ pub enum Act {
     RestartExplorer,
     FanAuto,
     FanManual(u16),
+    RefreshRate(u32),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -693,6 +694,7 @@ pub struct State {
     pub fan: Option<os::razer::FanState>,
     pub fan_target: Option<u16>,
     pub fan_busy: bool,
+    pub refresh: Option<os::power::RefreshRate>,
 
     pub notes: Vec<os::notify::Note>,
     pub notes_denied: bool,
@@ -910,6 +912,7 @@ impl State {
             fan: None,
             fan_target: None,
             fan_busy: false,
+            refresh: None,
             notes: vec![],
             notes_denied: false,
             unfolded: None,

@@ -6,7 +6,11 @@ use std::sync::OnceLock;
 use windows::core::*;
 use windows::Win32::Devices::Display::*;
 use windows::Win32::Foundation::*;
-use windows::Win32::Graphics::Gdi::HMONITOR;
+use windows::Win32::Graphics::Gdi::{
+    ChangeDisplaySettingsExW, EnumDisplaySettingsW, GetMonitorInfoW, CDS_UPDATEREGISTRY, DEVMODEW,
+    DM_DISPLAYFREQUENCY, ENUM_CURRENT_SETTINGS, ENUM_DISPLAY_SETTINGS_MODE, HMONITOR,
+    MONITORINFOEXW,
+};
 use windows::Win32::Storage::FileSystem::*;
 use windows::Win32::System::LibraryLoader::*;
 use windows::Win32::System::Power::*;
@@ -442,6 +446,111 @@ pub fn brightness(post: Post<Vec<Screen>>) -> Sender<Cmd> {
     tx
 }
 
+/// Supported refresh rates for a monitor at its current resolution and bit depth.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RefreshRate {
+    pub device: String,
+    pub current: u32,
+    pub rates: Vec<u32>,
+}
+
+fn clean_rates(raw: &[u32], current: u32) -> Vec<u32> {
+    let mut rates: Vec<u32> = raw.iter().copied().filter(|&hz| hz >= 30).collect();
+    rates.sort_unstable();
+    rates.dedup();
+    if rates.contains(&60) {
+        rates.retain(|&hz| hz != 59);
+    }
+    if rates.len() <= 4 {
+        return rates;
+    }
+    let mut kept = vec![rates[0], *rates.last().unwrap()];
+    if current >= 30 && rates.contains(&current) && !kept.contains(&current) {
+        kept.push(current);
+    }
+    let mid = rates[rates.len() / 2];
+    if !kept.contains(&mid) && kept.len() < 4 {
+        kept.push(mid);
+    }
+    for &hz in &rates {
+        if kept.len() >= 4 {
+            break;
+        }
+        if !kept.contains(&hz) {
+            kept.push(hz);
+        }
+    }
+    kept.sort_unstable();
+    kept
+}
+
+fn monitor_device(monitor: isize) -> Option<String> {
+    if monitor == 0 {
+        return None;
+    }
+    let mut info = MONITORINFOEXW::default();
+    info.monitorInfo.cbSize = size_of::<MONITORINFOEXW>() as u32;
+    let ok = unsafe { GetMonitorInfoW(HMONITOR(monitor as _), &mut info.monitorInfo as *mut _ as _) };
+    if !ok.as_bool() {
+        return None;
+    }
+    let name = crate::util::text(&info.szDevice);
+    (!name.is_empty()).then_some(name)
+}
+
+fn query_device_rates(device: Option<&str>) -> Option<RefreshRate> {
+    let hstr = device.filter(|s| !s.is_empty()).map(HSTRING::from);
+    let dev_ptr = hstr.as_ref().map_or(PCWSTR::null(), |h| PCWSTR(h.as_ptr()));
+    let mut cur = DEVMODEW { dmSize: size_of::<DEVMODEW>() as u16, ..Default::default() };
+    if !unsafe { EnumDisplaySettingsW(dev_ptr, ENUM_CURRENT_SETTINGS, &mut cur) }.as_bool() {
+        return None;
+    }
+    let mut raw = Vec::new();
+    let mut i = 0u32;
+    loop {
+        let mut dm = DEVMODEW { dmSize: size_of::<DEVMODEW>() as u16, ..Default::default() };
+        if !unsafe { EnumDisplaySettingsW(dev_ptr, ENUM_DISPLAY_SETTINGS_MODE(i), &mut dm) }.as_bool() {
+            break;
+        }
+        if dm.dmPelsWidth == cur.dmPelsWidth
+            && dm.dmPelsHeight == cur.dmPelsHeight
+            && dm.dmBitsPerPel == cur.dmBitsPerPel
+        {
+            raw.push(dm.dmDisplayFrequency);
+        }
+        i += 1;
+    }
+    let rates = clean_rates(&raw, cur.dmDisplayFrequency);
+    Some(RefreshRate {
+        device: device.unwrap_or_default().to_owned(),
+        current: cur.dmDisplayFrequency,
+        rates,
+    })
+}
+
+/// Enumerate refresh rates supported by the given monitor at its active resolution.
+pub fn refresh_rate(monitor: isize) -> Option<RefreshRate> {
+    let dev = monitor_device(monitor);
+    query_device_rates(dev.as_deref())
+}
+
+/// Switch refresh rate on `device` (empty = primary) while preserving resolution and layout.
+pub fn set_refresh_rate(device: &str, hz: u32) -> Option<RefreshRate> {
+    let dev = (!device.is_empty()).then_some(device);
+    let hstr = dev.map(HSTRING::from);
+    let dev_ptr = hstr.as_ref().map_or(PCWSTR::null(), |h| PCWSTR(h.as_ptr()));
+    let mut cur = DEVMODEW { dmSize: size_of::<DEVMODEW>() as u16, ..Default::default() };
+    if !unsafe { EnumDisplaySettingsW(dev_ptr, ENUM_CURRENT_SETTINGS, &mut cur) }.as_bool() {
+        return None;
+    }
+    cur.dmDisplayFrequency = hz;
+    cur.dmFields = DM_DISPLAYFREQUENCY;
+    unsafe {
+        let _ = ChangeDisplaySettingsExW(dev_ptr, Some(&cur), None, CDS_UPDATEREGISTRY, None);
+    }
+    query_device_rates(dev)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -481,5 +590,16 @@ mod tests {
     #[test]
     fn structures_have_the_size_windows_expects() {
         assert_eq!((size_of::<ColorInfo>(), size_of::<SetWhite>()), (36, 28));
+    }
+    #[test]
+    fn refresh_rates_dedup_59_when_60_exists() {
+        assert_eq!(clean_rates(&[59, 60, 360], 360), vec![60, 360]);
+        assert_eq!(clean_rates(&[59, 60, 120, 144], 144), vec![60, 120, 144]);
+        assert_eq!(clean_rates(&[59, 59], 59), vec![59]);
+    }
+    #[test]
+    fn refresh_rates_cap_to_four_keeping_endpoints_and_current() {
+        assert_eq!(clean_rates(&[50, 60, 90, 120, 144, 240, 360], 144), vec![50, 120, 144, 360]);
+        assert_eq!(clean_rates(&[60, 75, 100, 120, 144, 165], 60), vec![60, 75, 120, 165]);
     }
 }

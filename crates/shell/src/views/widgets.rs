@@ -46,7 +46,8 @@ pub fn size(st: &State, ctx: Ctx, w: &What) -> (f32, f32) {
                 let gpu_h = if st.stats.gpus.is_empty() { 0.0 } else { CARD + 8.0 };
                 let disks_h = st.stats.disks.len().min(3) as f32 * 56.0;
                 let fan_h = if st.fan.is_some() { 136.0 } else { 0.0 };
-                (404.0, (PAD * 2.0 + 34.0 + gpu_h + 108.0 + disks_h + 64.0 + fan_h).min(max))
+                let hz_h = if st.refresh.as_ref().is_some_and(|r| r.rates.len() > 1) { 58.0 } else { 0.0 };
+                (404.0, (PAD * 2.0 + 34.0 + gpu_h + 108.0 + disks_h + 64.0 + fan_h + hz_h).min(max))
             }
             Island::Countdown => {
                 let rows = st.cfg.feeds.countdowns.len().max(1) as f32;
@@ -345,6 +346,25 @@ fn telemetry(ui: &mut Ui, mut a: Rect) {
             let kind = if f.manual && shown_rpm == preset { Kind::Primary } else { Kind::Normal };
             ui.button(btn_r, None, &format!("{preset}"), kind, Act::FanManual(preset));
         }
+    }
+    if let Some(rr) = st.refresh.as_ref().filter(|r| r.rates.len() > 1) {
+        a.cut_top(10.0);
+        let r = a.cut_top(48.0);
+        ui.card(r);
+        let mut q = r.inset(12.0, 10.0);
+        let seg_w = (rr.rates.len() as f32 * 58.0).clamp(120.0, 224.0);
+        let items: Vec<(String, bool, Act)> = rr
+            .rates
+            .iter()
+            .map(|&hz| {
+                let on = hz == rr.current || (hz == 60 && rr.current == 59);
+                (format!("{hz} Hz"), on, Act::RefreshRate(hz))
+            })
+            .collect();
+        ui.segments(q.cut_right(seg_w), &items);
+        ui.p.icon(g::SCREEN, q.cut_left(18.0), 14.0, c.dim);
+        q.cut_left(6.0);
+        ui.text("Refresh rate", q, 13.0, 600, c.text);
     }
 }
 

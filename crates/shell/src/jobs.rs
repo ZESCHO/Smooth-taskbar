@@ -70,6 +70,7 @@ pub enum Msg {
     Windows(os::wins::Change),
     Stats(os::stats::Stats, Option<Vec<os::stats::Process>>),
     Fan(Option<os::razer::FanState>),
+    Refresh(Option<os::power::RefreshRate>),
     Copied(Copied),
     /// Pictures dropped on the bar that were no files, and the text that came with them.
     Brought(Vec<Copied>, Option<String>),
@@ -991,6 +992,15 @@ pub fn fan(link: &Link) -> Sender<os::razer::Cmd> {
         }
     });
     tx
+}
+
+/// Applies a display refresh rate change off the UI thread.
+pub fn set_refresh_rate(link: &Link, device: String, hz: u32) {
+    let link = link.clone();
+    thread("refresh", move || {
+        let next = os::power::set_refresh_rate(&device, hz);
+        link.send(Msg::Refresh(next));
+    });
 }
 
 #[cfg(test)]
