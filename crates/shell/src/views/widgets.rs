@@ -301,7 +301,10 @@ fn telemetry(ui: &mut Ui, mut a: Rect) {
         let r = a.cut_top(124.0);
         ui.card(r);
         let mut q = r.inset(12.0, 10.0);
-        let shown_rpm = st.fan_target.unwrap_or(f.rpm).clamp(f.min_rpm, f.max_rpm);
+        let default_rpm = 4500u16.clamp(f.min_rpm, f.max_rpm);
+        let shown_rpm = st
+            .fan_target
+            .unwrap_or_else(|| if f.manual { f.rpm.clamp(f.min_rpm, f.max_rpm) } else { default_rpm });
         let mut head = q.cut_top(28.0);
         ui.segments(
             head.cut_right(136.0),
@@ -330,10 +333,14 @@ fn telemetry(ui: &mut Ui, mut a: Rect) {
 
         q.cut_top(8.0);
         let span = (f.max_rpm - f.min_rpm) as f32;
-        let presets: [u16; 4] = [0, 1, 2, 3].map(|i| {
-            let raw = (f.min_rpm as f32 + span * (i as f32 / 3.0)).round() as u16;
-            smooth_platform::razer::clamp_rpm(raw, f.min_rpm, f.max_rpm)
-        });
+        let presets: [u16; 4] = if (f.min_rpm, f.max_rpm) == (3500, 5300) {
+            [3500, 4000, 4500, 5300]
+        } else {
+            [0, 1, 2, 3].map(|i| {
+                let raw = (f.min_rpm as f32 + span * (i as f32 / 3.0)).round() as u16;
+                smooth_platform::razer::clamp_rpm(raw, f.min_rpm, f.max_rpm)
+            })
+        };
         for (btn_r, preset) in q.cut_top(28.0).columns(4, 6.0).into_iter().zip(presets) {
             let kind = if f.manual && shown_rpm == preset { Kind::Primary } else { Kind::Normal };
             ui.button(btn_r, None, &format!("{preset}"), kind, Act::FanManual(preset));
