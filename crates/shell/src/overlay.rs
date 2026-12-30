@@ -11,7 +11,7 @@ use smooth_compose::parts::{Frame, Lens};
 use smooth_compose::play::{Away, Carrier, Held, Touch};
 use smooth_compose::{Backdrop, Bitmap, Gfx, Glass, GlassStyle, Layer, Shape, Thumbs};
 use smooth_core::color::Color;
-use smooth_core::config::{Backing, Corner, Edge, Island, StartAt, SwitcherAt, TrayDrop};
+use smooth_core::config::{Backing, Corner, Edge, Glass as GlassMode, Island, StartAt, SwitcherAt, TrayDrop};
 use smooth_core::layout::Seat;
 use smooth_core::{rect, Rect};
 use smooth_motion::Motion;
@@ -236,6 +236,7 @@ pub struct Overlay {
     panels: ContainerVisual,
     touch: Touch,
     style: GlassStyle,
+    panel_style: GlassStyle,
     wall: Option<Layer>,
     lens: Lens,
     thumbs: Thumbs,
@@ -329,6 +330,7 @@ impl Overlay {
             panels,
             touch,
             style: GlassStyle::new(gfx, Backdrop::Solid, scale, Self::shadow(st), edge.inward(-1.0))?,
+            panel_style: GlassStyle::new(gfx, Backdrop::Solid, scale, Self::shadow(st), edge.inward(-1.0))?,
             wall: None,
             lens: Lens::new(gfx)?,
             thumbs: Thumbs::new(show),
@@ -417,27 +419,37 @@ impl Overlay {
         (x, y, RECT { left, top, right, bottom })
     }
 
+    fn style_for(&self, what: &What) -> &GlassStyle {
+        if matches!(what, What::Island(_)) { &self.style } else { &self.panel_style }
+    }
+
     /// Glass made of a blurred picture of the wallpaper; `None` for live blur or a plain colour.
-    pub fn restyle(&mut self, st: &State, motion: Motion, solid: bool, wall: Option<&Rc<Bitmap>>) -> Result<()> {
-        let backdrop = match wall {
-            _ if solid => Backdrop::Solid,
+    pub fn restyle(&mut self, st: &State, motion: Motion, bar_glass: GlassMode, panel_glass: GlassMode, wall: Option<&Rc<Bitmap>>) -> Result<()> {
+        let brush = match wall.filter(|_| bar_glass == GlassMode::Wallpaper || panel_glass == GlassMode::Wallpaper) {
             Some(b) => {
                 let l = self.gfx.layer()?;
                 l.paint(b.w as f32, b.h as f32, 1.0, |p| p.image(b, p.area(), 0.0, 1.0))?;
                 l.stretch()?;
-                let brush = l.brush().cast()?;
+                let brush: CompositionBrush = l.brush().cast()?;
                 self.wall = Some(l);
-                Backdrop::Wallpaper(brush)
+                Some(brush)
             }
-            None => Backdrop::Live,
+            None => None,
         };
-        self.style = GlassStyle::new(&self.gfx, backdrop, self.scale, Self::shadow(st), self.edge.inward(-1.0))?;
+        let backdrop = |mode: GlassMode| match mode {
+            GlassMode::Solid => Backdrop::Solid,
+            GlassMode::Wallpaper => brush.clone().map_or(Backdrop::Solid, Backdrop::Wallpaper),
+            GlassMode::Live => Backdrop::Live,
+        };
+        self.style = GlassStyle::new(&self.gfx, backdrop(bar_glass), self.scale, Self::shadow(st), self.edge.inward(-1.0))?;
+        self.panel_style = GlassStyle::new(&self.gfx, backdrop(panel_glass), self.scale, Self::shadow(st), self.edge.inward(-1.0))?;
         self.feel(st)?;
         let mut done = Ok(());
         let cx = Cx { gfx: &self.gfx, st, motion, ctx: self.ctx, scale: self.scale, lens: &self.lens };
         for s in self.bar.iter_mut().map(|b| &mut b.1).chain([&mut self.pop, &mut self.sheet, &mut self.menu, &mut self.note, &mut self.tip, &mut self.cargo].into_iter().flatten()) {
             // As in `refresh`, one that fails does not keep the others from it.
-            done = done.and(s.redo(&cx, &self.style));
+            let style = if matches!(s.what, What::Island(_)) { &self.style } else { &self.panel_style };
+            done = done.and(s.redo(&cx, style));
         }
         if let Some(b) = &self.band {
             b.style(&self.style, &st.pal)?;
@@ -504,7 +516,7 @@ impl Overlay {
     /// Live glass is blurred together with what lies around it, but only as far as there is glass in the same window. The
     /// islands would get brighter or darker whenever something opens above them, so a point of it lies there at all times.
     fn feel(&self, st: &State) -> Result<()> {
-        let live = matches!(self.style.backdrop, Backdrop::Live) && self.side == Side::Here;
+        let live = (matches!(self.style.backdrop, Backdrop::Live) || matches!(self.panel_style.backdrop, Backdrop::Live)) && self.side == Side::Here;
         if live {
             let (all, off) = (self.whole_screen(), (layout::strip(st) + REACH - 2.0) * self.scale);
             let r = self.edge.place(all, Seat { at: self.edge.turn(all).0 / 2.0, off, ..Default::default() });
@@ -655,7 +667,12 @@ impl Overlay {
                     };
                     let mut update = || -> Result<()> {
                         // It is raised in any case: when painting is tried again, it counts as open already.
+                        let was_island = matches!(s.what, What::Island(_));
                         let painted = s.update(&cx, &what, *r, dirty, spring);
+                        if was_island != matches!(what, What::Island(_)) {
+                            let style = if matches!(what, What::Island(_)) { &self.style } else { &self.panel_style };
+                            let _ = s.glass.style(style, &st.pal);
+                        }
                         if opens || held {
                             s.glass.lift((0.0, 0.0), motion.feedback())?;
                             // Panels lie above the other islands.
@@ -676,7 +693,7 @@ impl Overlay {
                     // Over the edge, as when it comes alone, once the others have begun to make room.
                     let slides = *i == Island::Pill && what == What::Island(*i);
                     let make = || -> Result<(Surface, Carrier)> {
-                        let s = Surface::new(&cx, &self.style, size, &what, *r, grow)?;
+                        let s = Surface::new(&cx, self.style_for(&what), size, &what, *r, grow)?;
                         let c = Carrier::new(&self.gfx, &s.glass)?;
                         self.bars.Children()?.InsertAtTop(&c.visual)?;
                         Ok((s, c))
@@ -775,7 +792,7 @@ impl Overlay {
                                     s.update(&cx, &p.what, r, views::topic::ALL, motion.panel())?;
                                     s
                                 }
-                                None => Surface::new(&cx, &self.style, size, &p.what, r, anchor)?,
+                                None => Surface::new(&cx, if matches!(p.what, What::Island(_)) { &self.style } else { &self.panel_style }, size, &p.what, r, anchor)?,
                             };
                             self.panels.Children()?.InsertAtTop(&s.glass.root)?;
                             s.unfold(&cx, folder_icon)?;
@@ -788,7 +805,8 @@ impl Overlay {
                         continue;
                     }
                     let make = || -> Result<Surface> {
-                        let s = Surface::new(&cx, &self.style, size, &p.what, r, anchor)?;
+                        let style = if matches!(p.what, What::Island(_)) { &self.style } else { &self.panel_style };
+                        let s = Surface::new(&cx, style, size, &p.what, r, anchor)?;
                         // A notification must not cover what somebody has opened.
                         let all = self.panels.Children()?;
                         if p.what == What::Note {
@@ -884,7 +902,7 @@ impl Overlay {
             (Some(s), Some((what, r))) => s.update(&cx, what, *r, dirty, None)?,
             (None, Some((what, r))) => {
                 // At once: it takes the place of what the pointer was on.
-                let s = Surface::new(&cx, &self.style, size, what, *r, (0.0, 0.0))?;
+                let s = Surface::new(&cx, self.style_for(what), size, what, *r, (0.0, 0.0))?;
                 self.panels.Children()?.InsertAtTop(&s.glass.root)?;
                 let shown = s.glass.show();
                 self.cargo = Some(s);

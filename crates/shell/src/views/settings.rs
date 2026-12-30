@@ -353,6 +353,7 @@ fn keys_of(p: Page) -> &'static [&'static str] {
         Page::Look => &[
             "look.theme",
             "look.glass",
+            "look.panel_glass",
             "look.tint",
             "look.shadows",
             "look.corners",
@@ -582,6 +583,11 @@ fn look(l: &mut List) {
                 tr("Background"),
                 tr("Live blurs what is behind; wallpaper costs less"),
                 picks!(cfg.look.glass, look.glass; tr("Live") => Glass::Live, tr("Wallpaper") => Glass::Wallpaper, tr("Solid") => Glass::Solid),
+            );
+            l.pick(
+                "Panels and settings",
+                "Separate background for settings, menus and popups",
+                picks!(cfg.look.panel_glass, look.panel_glass; tr("Live") => Glass::Live, tr("Wallpaper") => Glass::Wallpaper, tr("Solid") => Glass::Solid),
             );
             if cfg.look.glass == Glass::Live && st.saving() {
                 l.note(tr("Power is being saved, so the glass is made from the wallpaper for now."));

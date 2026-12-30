@@ -455,6 +455,7 @@ pub struct Switcher {
 pub struct Look {
     pub theme: Theme,
     pub glass: Glass,
+    pub panel_glass: Glass,
     /// 0.3 (clear) – 0.95 (nearly solid).
     pub tint: f32,
     /// How dark the shadows are, in per cent. At 0 there are none.
@@ -1146,6 +1147,7 @@ impl Default for Look {
         Self {
             theme: Theme::Auto,
             glass: Glass::Live,
+            panel_glass: Glass::Solid,
             tint: 0.62,
             shadows: 100.0,
             corners: 100.0,

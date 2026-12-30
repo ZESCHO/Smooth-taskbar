@@ -2073,18 +2073,26 @@ impl App {
         self.tray_pictures();
     }
     /// Without transparency in Windows there is nothing to blur, and a contrast theme wants a plain background.
-    fn solid(&self) -> bool {
-        !self.st.look.transparency || self.st.contrast.is_some() || self.st.cfg.look.glass == Glass::Solid
+    fn effective_glass(&self, g: Glass) -> Glass {
+        if !self.st.look.transparency || self.st.contrast.is_some() || g == Glass::Solid {
+            Glass::Solid
+        } else if g == Glass::Wallpaper || !util::live_glass() || self.st.saving() {
+            Glass::Wallpaper
+        } else {
+            Glass::Live
+        }
     }
     fn wallpaper_glass(&self) -> bool {
-        self.st.cfg.look.glass == Glass::Wallpaper || (self.st.cfg.look.glass == Glass::Live && (!util::live_glass() || self.st.saving()))
+        self.effective_glass(self.st.cfg.look.glass) == Glass::Wallpaper
+            || self.effective_glass(self.st.cfg.look.panel_glass) == Glass::Wallpaper
     }
     pub fn restyle(&mut self) {
-        let solid = self.solid();
-        let use_wall = self.wallpaper_glass();
+        let bar = self.effective_glass(self.st.cfg.look.glass);
+        let panel = self.effective_glass(self.st.cfg.look.panel_glass);
+        let use_wall = bar == Glass::Wallpaper || panel == Glass::Wallpaper;
         for s in &mut self.screens {
             let wall = self.walls.get(&s.m.id).filter(|_| use_wall);
-            let _ = s.restyle(&self.st, self.motion, solid, wall);
+            let _ = s.restyle(&self.st, self.motion, bar, panel, wall);
         }
         self.dirty = topic::ALL;
     }
@@ -3557,7 +3565,7 @@ impl App {
                 self.gfx.shared.set_family(&now.look.font);
             }
             self.look();
-            if (was.look.glass, was.look.saving) != (now.look.glass, now.look.saving) {
+            if (was.look.glass, was.look.panel_glass, was.look.saving) != (now.look.glass, now.look.panel_glass, now.look.saving) {
                 self.wallpaper();
             }
             self.after(Tick::Restyle, 25);
