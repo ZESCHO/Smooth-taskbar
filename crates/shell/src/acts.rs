@@ -805,6 +805,35 @@ impl App {
                 self.dirty |= topic::FAN;
                 jobs::set_refresh_rate(&self.link, device, hz);
             }
+            Act::OpenInCode(path) => {
+                self.expect();
+                self.close(false);
+                util::thread("vscode", move || {
+                    use std::os::windows::process::CommandExt;
+                    let candidates = [
+                        std::env::var_os("LOCALAPPDATA")
+                            .map(|d| std::path::PathBuf::from(d).join(r"Programs\Microsoft VS Code\Code.exe")),
+                        Some(std::path::PathBuf::from(r"C:\Program Files\Microsoft VS Code\Code.exe")),
+                    ];
+                    if let Some(exe) = candidates.into_iter().flatten().find(|p| p.is_file()) {
+                        let _ = std::process::Command::new(exe).arg(&path).spawn();
+                    } else {
+                        let _ = std::process::Command::new("code.cmd")
+                            .arg(&path)
+                            .creation_flags(0x0800_0000)
+                            .spawn();
+                    }
+                });
+            }
+            Act::OpenInTerminal(path) => {
+                self.expect();
+                self.close(false);
+                util::thread("terminal", move || {
+                    if std::process::Command::new("wt.exe").args(["-d", &path]).spawn().is_err() {
+                        let _ = std::process::Command::new("powershell.exe").current_dir(&path).spawn();
+                    }
+                });
+            }
             Act::RestartExplorer => util::thread("explorer", || {
                 let mut pids: Vec<u32> = taskbar::explorer_bars().into_iter().map(wins::pid).collect();
                 pids.dedup();

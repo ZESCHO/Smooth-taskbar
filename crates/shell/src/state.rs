@@ -404,6 +404,8 @@ pub enum Act {
     FanAuto,
     FanManual(u16),
     RefreshRate(u32),
+    OpenInCode(String),
+    OpenInTerminal(String),
 }
 
 #[derive(Clone, Debug, PartialEq)]

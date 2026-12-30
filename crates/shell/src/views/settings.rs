@@ -484,6 +484,7 @@ fn keys_of(p: Page) -> &'static [&'static str] {
             "alerts.antigravity",
             "alerts.shots",
             "alerts.downloads",
+            "alerts.battery_nudge",
         ],
         Page::Keys => &["general.win_key", "general.alt_tab", "general.media_keys", "general.clips_key", "general.search_key", "switcher.same_app"],
         Page::Ai => &["ai.t3", "ai.claude", "ai.codex", "ai.antigravity", "ai.ask_claude", "ai.ask_codex", "ai.orca", "ai.number", "ai.both", "ai.count", "ai.detail", "ai.grouped", "ai.warn"],
@@ -1125,6 +1126,7 @@ fn alerts(l: &mut List) {
     l.toggle(tr("Offer login codes"), tr("A code from a message is one click from the clipboard"), cfg.alerts.codes, |c| c.alerts.codes ^= true);
     l.toggle(tr("Screenshots"), tr("They wait in the pill for a moment, to be dragged where you need them"), cfg.alerts.shots, |c| c.alerts.shots ^= true);
     l.toggle(tr("Downloads"), tr("A file waits in the pill once it is complete, to be opened or dragged away"), cfg.alerts.downloads, |c| c.alerts.downloads ^= true);
+    l.toggle("80% battery charge reminder", "Nudge once when plugged in and charged to 80%", cfg.alerts.battery_nudge, |c| c.alerts.battery_nudge ^= true);
     l.section("T3 Code");
     l.pick(
         tr("Agents"),

@@ -353,6 +353,7 @@ pub struct App {
     /// How often the computer was measured since the numbers came into view.
     looks: u32,
     fan_probed: bool,
+    battery_nudged: bool,
     /// The player whose sound moves the bars.
     listening: Option<String>,
     /// Whether the volume of single programs can be seen.
@@ -538,6 +539,7 @@ impl App {
             visible: true,
             looks: 0,
             fan_probed: false,
+            battery_nudged: false,
             listening: None,
             mixing: false,
             songs: HashMap::new(),
@@ -2691,6 +2693,14 @@ impl App {
         if b != before {
             self.st.battery = b;
             self.dirty |= topic::POWER;
+        }
+        if let Some(bat) = b {
+            if !bat.plugged || bat.percent < 75 {
+                self.battery_nudged = false;
+            } else if self.st.cfg.alerts.battery_nudge && !self.battery_nudged && !self.game && bat.percent >= 80 {
+                self.battery_nudged = true;
+                self.say(&format!("Battery at {}%", bat.percent), "Unplug to preserve battery health");
+            }
         }
         power_source_changed(before, b)
     }

@@ -1033,6 +1033,7 @@ pub struct Alerts {
     pub shots: bool,
     /// So do files that were downloaded.
     pub downloads: bool,
+    pub battery_nudge: bool,
     pub muted: Vec<String>,
     /// Apps whose flashing means nothing. Their notifications still count.
     pub no_flash: Vec<String>,
@@ -1333,6 +1334,7 @@ impl Default for Alerts {
             antigravity: Agents::All,
             shots: true,
             downloads: false,
+            battery_nudge: true,
             muted: vec![],
             no_flash: vec![],
         }

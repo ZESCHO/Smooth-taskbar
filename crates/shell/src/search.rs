@@ -130,8 +130,76 @@ pub fn pins_changed(st: &mut State) {
 pub fn file_hit(f: &smooth_platform::files::Hit) -> Hit {
     let dir = std::path::Path::new(&f.path).parent().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
     let mut h = hit(&f.name, &dir, IconRef::File(f.path.clone()), if f.folder { tr("Folder") } else { tr("File") }, Act::Url(f.path.clone()), 60);
-    h.more = vec![(g::FOLDER, tr("Show in folder"), Act::Reveal(f.path.clone())), (g::COPY, tr("Copy the path"), Act::Copy(f.path.clone()))];
+    h.more = if f.folder {
+        vec![
+            (g::CODE, "Open in VS Code", Act::OpenInCode(f.path.clone())),
+            (g::WINDOW, "Open in Terminal", Act::OpenInTerminal(f.path.clone())),
+            (g::FOLDER, tr("Show in folder"), Act::Reveal(f.path.clone())),
+            (g::COPY, tr("Copy the path"), Act::Copy(f.path.clone())),
+        ]
+    } else {
+        vec![
+            (g::CODE, "Open in VS Code", Act::OpenInCode(f.path.clone())),
+            (g::FOLDER, tr("Show in folder"), Act::Reveal(f.path.clone())),
+            (g::COPY, tr("Copy the path"), Act::Copy(f.path.clone())),
+        ]
+    };
     h
+}
+
+fn workspace_folders() -> Vec<(String, String)> {
+    let mut roots = vec![
+        std::path::PathBuf::from(r"C:\Code"),
+        std::path::PathBuf::from(r"C:\Study-materials"),
+    ];
+    if let Some(profile) = std::env::var_os("USERPROFILE") {
+        roots.push(std::path::PathBuf::from(profile).join(r".gemini\antigravity\scratch"));
+    }
+    let mut seen = std::collections::HashSet::new();
+    let mut out = Vec::new();
+    let skip = |name: &str| {
+        name.starts_with('.') || matches!(name, "node_modules" | "target" | "__pycache__" | "build")
+    };
+    let mut scan = |dir: &std::path::Path, depth: u8, out: &mut Vec<(String, String)>| {
+        let Ok(entries) = std::fs::read_dir(dir) else { return };
+        for e in entries.flatten() {
+            let p = e.path();
+            if !p.is_dir() {
+                continue;
+            }
+            let Some(name) = p.file_name().and_then(|n| n.to_str()) else { continue };
+            if skip(name) {
+                continue;
+            }
+            let full = p.to_string_lossy().into_owned();
+            if seen.insert(full.to_ascii_lowercase()) {
+                out.push((name.to_owned(), full));
+            }
+            if depth == 0 {
+                let Ok(sub) = std::fs::read_dir(&p) else { continue };
+                for s in sub.flatten() {
+                    let sp = s.path();
+                    if !sp.is_dir() {
+                        continue;
+                    }
+                    let Some(sname) = sp.file_name().and_then(|n| n.to_str()) else { continue };
+                    if skip(sname) {
+                        continue;
+                    }
+                    let sfull = sp.to_string_lossy().into_owned();
+                    if seen.insert(sfull.to_ascii_lowercase()) {
+                        out.push((sname.to_owned(), sfull));
+                    }
+                }
+            }
+        }
+    };
+    for root in roots {
+        if root.is_dir() {
+            scan(&root, 0, &mut out);
+        }
+    }
+    out
 }
 
 /// Everything that can be answered at once. Files arrive later, from `file_hit`.
@@ -229,6 +297,28 @@ pub fn results(st: &State, query: &str) -> Vec<Hit> {
                 let id = st.owner.get(&w.hwnd).cloned().unwrap_or_default();
                 v.push(hit(&w.title, &st.app_name(&id), IconRef::App(id), tr("Open window"), Act::Window(w.hwnd), s - 70));
             }
+        }
+    }
+    if q.chars().count() >= 2 {
+        for (name, path) in workspace_folders() {
+            if let Some(s) = score(&name) {
+                let mut h = file_hit(&smooth_platform::files::Hit { name, path, folder: true });
+                h.score = s - 15;
+                v.push(h);
+            }
+        }
+    }
+    if let Some(warp) = st.net.vpns.iter().find(|v| v.name == smooth_platform::vpn::WARP_NAME) {
+        if let Some(s) = score(smooth_platform::vpn::WARP_NAME).max(score("warp")) {
+            let sub = if warp.connected { "Disconnect" } else { "Connect" };
+            v.push(hit(
+                smooth_platform::vpn::WARP_NAME,
+                sub,
+                IconRef::Glyph(g::VPN),
+                tr("Command"),
+                Act::Vpn(warp.name.clone(), !warp.connected),
+                s - 20,
+            ));
         }
     }
     if let Some(u) = search::as_url(q) {
@@ -483,5 +573,15 @@ mod tests {
         let after = refresh(&st, "notep", &prev);
         assert!(!after.iter().any(|h| matches!(&h.act, Act::Launch(id) if id == "notepad")));
         assert!(after.iter().any(|h| matches!(&h.icon, IconRef::File(p) if p == r"C:\notes.txt")));
+    }
+    #[test]
+    fn folder_hit_offers_code_and_terminal_actions() {
+        let h = file_hit(&smooth_platform::files::Hit {
+            name: "rv32i-cpu".into(),
+            path: r"C:\Code\Git-Space\rv32i-cpu".into(),
+            folder: true,
+        });
+        assert!(h.more.iter().any(|m| m.1 == "Open in VS Code" && matches!(&m.2, Act::OpenInCode(p) if p == r"C:\Code\Git-Space\rv32i-cpu")));
+        assert!(h.more.iter().any(|m| m.1 == "Open in Terminal" && matches!(&m.2, Act::OpenInTerminal(p) if p == r"C:\Code\Git-Space\rv32i-cpu")));
     }
 }
