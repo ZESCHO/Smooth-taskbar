@@ -45,7 +45,11 @@ pub fn size(st: &State, ctx: Ctx, w: &What) -> (f32, f32) {
             Island::Telemetry => {
                 let gpu_h = if st.stats.gpus.is_empty() { 0.0 } else { CARD + 8.0 };
                 let disks_h = st.stats.disks.len().min(3) as f32 * 56.0;
-                let fan_h = if st.fan.is_some() { 136.0 } else { 0.0 };
+                let fan_h = match st.fan {
+                    Some(_) if st.on_battery() => 60.0,
+                    Some(_) => 136.0,
+                    None => 0.0,
+                };
                 let hz_h = if st.refresh.as_ref().is_some_and(|r| r.rates.len() > 1) { 58.0 } else { 0.0 };
                 (404.0, (PAD * 2.0 + 34.0 + gpu_h + 108.0 + disks_h + 64.0 + fan_h + hz_h).min(max))
             }
@@ -299,6 +303,15 @@ fn telemetry(ui: &mut Ui, mut a: Rect) {
     }
     if let Some(f) = st.fan {
         a.cut_top(10.0);
+        if st.on_battery() {
+            let r = a.cut_top(48.0);
+            ui.card(r);
+            let mut q = r.inset(12.0, 10.0);
+            ui.right("Auto · Plug in for manual", q.cut_right(170.0), 12.0, 400, c.dim);
+            ui.p.icon(g::SPEED, q.cut_left(18.0), 14.0, c.dim);
+            q.cut_left(6.0);
+            ui.text("Razer Fan", q, 13.0, 600, c.text);
+        } else {
         let r = a.cut_top(124.0);
         ui.card(r);
         let mut q = r.inset(12.0, 10.0);
@@ -341,6 +354,7 @@ fn telemetry(ui: &mut Ui, mut a: Rect) {
         for (btn_r, preset) in q.cut_top(28.0).columns(5, 6.0).into_iter().zip(presets) {
             let kind = if f.manual && shown_rpm == preset { Kind::Primary } else { Kind::Normal };
             ui.button(btn_r, None, &format!("{preset}"), kind, Act::FanManual(preset));
+        }
         }
     }
     if let Some(rr) = st.refresh.as_ref().filter(|r| r.rates.len() > 1) {

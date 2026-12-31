@@ -1779,6 +1779,14 @@ impl App {
                     st.fan = f;
                     st.fan_target = None;
                 }
+                if st.on_battery() {
+                    if let Some(fan) = st.fan.as_mut().filter(|fan| fan.manual) {
+                        fan.manual = false;
+                        st.fan_target = None;
+                        st.fan_busy = true;
+                        let _ = self.to.fan.send(os::razer::Cmd::SetAuto);
+                    }
+                }
                 self.dirty |= topic::FAN;
             }
             Msg::Refresh(r) => {
@@ -2698,6 +2706,15 @@ impl App {
             } else if self.st.cfg.alerts.battery_nudge && !self.battery_nudged && !self.game && bat.percent >= 80 {
                 self.battery_nudged = true;
                 self.say(&format!("Battery at {}%", bat.percent), "Unplug to preserve battery health");
+            }
+            if !bat.plugged && !self.st.fan_busy && (power_source_changed(before, b) || self.st.fan.is_some_and(|f| f.manual)) {
+                if let Some(f) = self.st.fan.as_mut() {
+                    f.manual = false;
+                    self.st.fan_target = None;
+                    self.st.fan_busy = true;
+                    self.dirty |= topic::FAN;
+                    let _ = self.to.fan.send(os::razer::Cmd::SetAuto);
+                }
             }
         }
         power_source_changed(before, b)

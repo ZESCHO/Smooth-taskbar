@@ -786,6 +786,10 @@ impl App {
                 let _ = self.to.fan.send(smooth_platform::razer::Cmd::SetAuto);
             }
             Act::FanManual(rpm) => {
+                if self.st.on_battery() {
+                    self.say("Razer Fan", "Plug in to use manual fan speed");
+                    return;
+                }
                 let (min_rpm, max_rpm) = self.st.fan.map_or((4500, 5300), |f| (f.min_rpm, f.max_rpm));
                 let rpm = smooth_platform::razer::clamp_rpm(rpm, min_rpm, max_rpm);
                 if let Some(f) = &mut self.st.fan {

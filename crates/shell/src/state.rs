@@ -1007,6 +1007,9 @@ impl State {
     pub fn glass_pal(&self, what: &What) -> &Palette {
         if matches!(what, What::Island(_)) { &self.pal } else { &self.panel_pal }
     }
+    pub fn on_battery(&self) -> bool {
+        self.battery.is_some_and(|b| !b.plugged)
+    }
     /// The colours for everything.
     pub fn colour(&mut self, dark: bool, accent: Color) {
         if let Some(c) = self.contrast {

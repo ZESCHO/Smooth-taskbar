@@ -105,7 +105,7 @@ pub fn topics(w: &What) -> u32 {
         What::Island(I::Network) => TRAFFIC,
         What::Island(I::Telemetry) => STATS,
         What::Widget(I::Memory | I::Cpu | I::Gpu | I::Disk | I::Network) => STATS | ICONS,
-        What::Widget(I::Telemetry) => STATS | ICONS | FAN,
+        What::Widget(I::Telemetry) => STATS | ICONS | FAN | POWER,
         What::Island(I::Countdown) | What::Widget(I::Countdown) => CLOCK | VIEW,
         What::Island(I::ReserveSpace) => VIEW,
         What::Island(I::Ai) | What::Widget(I::Ai) => LIMITS | CLOCK,
